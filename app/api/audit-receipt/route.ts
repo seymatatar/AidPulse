@@ -28,6 +28,8 @@ export const maxDuration = 60;
 
 const SOL_TRY_RATE = 6000;
 const MAX_BASE64_LENGTH = 7_000_000; // ≈ 5 MB görsel
+/** vault.ts içindeki yetersiz bakiye hatasının başlangıcı */
+const POOL_SHORT_PREFIX = "Havuz bakiyesi yetersiz";
 
 /* -------------------------------------------------------------------------- */
 /*  Yardımcılar                                                               */
@@ -61,6 +63,7 @@ function digitsOnly(value: string): string {
   return value.replace(/\D/g, "");
 }
 
+/** Ödeme tutarı yalnızca fiş toplamından hesaplanır; kategori sınırı yoktur. */
 function computePaymentSol(totalTry: number): number {
   const raw = Math.max(totalTry / SOL_TRY_RATE, 0.01);
   return Math.round(raw * 10_000) / 10_000;
@@ -73,7 +76,7 @@ function formatSolTr(value: number): string {
 function describePaymentError(err: unknown): string {
   const message = err instanceof Error ? err.message : "";
   if (
-    message.startsWith("Kasa") ||
+    message.startsWith("Havuz") ||
     message.startsWith("VAULT_PRIVATE_KEY") ||
     message.startsWith("Ödeme")
   ) {
@@ -329,7 +332,7 @@ export async function POST(
     ? `${summaryTr} ${marketCheck.summaryTr}`
     : summaryTr;
 
-  /* Adım C - Gerçek Solana Devnet ödemesi (yalnızca APPROVED ise) */
+  /* Adım C - Gerçek Solana Devnet ödemesi (yalnızca APPROVED ise; kategori sınırı yok) */
   const receiptHash = createHash("sha256")
     .update(Buffer.from(imageBase64, "base64"))
     .digest("hex");
@@ -374,7 +377,9 @@ export async function POST(
   if (decision === "APPROVED" && paymentStatus === "paid") {
     voiceSummaryTr = `Fiş onaylandı. ${formatSolTr(paidAmountSol)} SOL tedarikçi cüzdanına aktarıldı.`;
   } else if (decision === "APPROVED") {
-    voiceSummaryTr = "Fiş onaylandı ancak ödeme gönderilemedi.";
+    voiceSummaryTr = paymentError?.startsWith(POOL_SHORT_PREFIX)
+      ? "Fiş onaylandı ancak havuz bakiyesi yetersiz olduğu için ödeme yapılamadı. Teslimat adımı açılmadı."
+      : "Fiş onaylandı ancak ödeme gönderilemedi. Teslimat adımı açılmadı.";
   } else {
     const mainReason = trimTrailingPunctuation(
       reasons[0] ?? "Fiş denetimden geçemedi",

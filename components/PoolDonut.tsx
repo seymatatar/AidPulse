@@ -3,7 +3,13 @@
 
 import { useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { CATEGORY_META, CATEGORY_ORDER, SOL_TRY_RATE } from "@/lib/constants";
+import { useLanguage } from "@/components/LanguageProvider";
+import {
+  CATEGORY_META,
+  CATEGORY_ORDER,
+  SOL_TRY_RATE,
+  getCategoryLabel,
+} from "@/lib/constants";
 import { formatPercent, formatSol, formatTry } from "@/lib/format";
 import type { PoolCategory } from "@/types";
 
@@ -37,12 +43,14 @@ export default function PoolDonut({
   ledger,
   centerLabel,
   centerSol,
-  emptyHint = "Henüz veri yok",
+  emptyHint,
   focusCategory = null,
 }: PoolDonutProps) {
+  const { lang, t } = useLanguage();
   const [hovered, setHovered] = useState<PoolCategory | null>(null);
   const [selected, setSelected] = useState<PoolCategory | null>(null);
 
+  const resolvedEmptyHint = emptyHint ?? t("No data yet", "Henüz veri yok");
   const ledgerTotal = CATEGORY_ORDER.reduce((sum, id) => sum + ledger[id], 0);
 
   const segments = useMemo<Segment[]>(() => {
@@ -85,7 +93,10 @@ export default function PoolDonut({
           viewBox={`0 0 ${SIZE} ${SIZE}`}
           className="h-auto w-full"
           role="group"
-          aria-label="Kategori dağılımı halka grafiği"
+          aria-label={t(
+            "Category distribution donut chart",
+            "Kategori dağılımı halka grafiği",
+          )}
         >
           <circle
             cx={CENTER}
@@ -99,6 +110,7 @@ export default function PoolDonut({
           {segments.map((segment) => {
             if (segment.length <= 0) return null;
             const meta = CATEGORY_META[segment.id];
+            const label = getCategoryLabel(segment.id, lang);
             const isActive = activeId === segment.id;
             const visible = Math.max(segment.length - gap, 0);
             return (
@@ -117,7 +129,7 @@ export default function PoolDonut({
                 className="cursor-pointer outline-hidden transition-all duration-200"
                 tabIndex={0}
                 role="button"
-                aria-label={`${meta.label}: ${formatPercent(segment.share)}`}
+                aria-label={`${label}: ${formatPercent(segment.share)}`}
                 aria-pressed={selected === segment.id}
                 onMouseEnter={() => setHovered(segment.id)}
                 onMouseLeave={() => setHovered(null)}
@@ -148,12 +160,15 @@ export default function PoolDonut({
                   backgroundColor: `${activeMeta.hex}26`,
                 }}
               >
-                {activeMeta.label} · {formatSol(ledger[activeSegment.id])} SOL ·{" "}
+                {getCategoryLabel(activeSegment.id, lang)} ·{" "}
+                {formatSol(ledger[activeSegment.id])} SOL ·{" "}
                 {formatPercent(activeSegment.share)}
               </span>
             ) : (
               <span className="text-[11px] text-zinc-600">
-                {ledgerTotal > 0 ? "Bir dilime dokunun" : emptyHint}
+                {ledgerTotal > 0
+                  ? t("Tap a slice", "Bir dilime dokunun")
+                  : resolvedEmptyHint}
               </span>
             )}
           </div>
@@ -164,6 +179,7 @@ export default function PoolDonut({
       <div className="mt-6 grid grid-cols-2 gap-2">
         {segments.map((segment) => {
           const meta = CATEGORY_META[segment.id];
+          const label = getCategoryLabel(segment.id, lang);
           const isActive = activeId === segment.id;
           return (
             <button
@@ -184,9 +200,7 @@ export default function PoolDonut({
                 style={{ backgroundColor: meta.hex }}
               />
               <span className="min-w-0">
-                <span className="block truncate text-sm font-medium">
-                  {meta.label}
-                </span>
+                <span className="block truncate text-sm font-medium">{label}</span>
                 <span className="block text-xs tabular-nums text-zinc-400">
                   {formatSol(ledger[segment.id])} SOL ·{" "}
                   {formatPercent(segment.share)}

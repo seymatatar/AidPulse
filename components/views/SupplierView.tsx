@@ -13,13 +13,16 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import FakeQr from "@/components/FakeQr";
+import RealQr from "@/components/RealQr";
+import { buildSolanaPayUri } from "@/lib/solanaPay";
 import { useAppState } from "@/components/AppStateProvider";
+import { useLanguage } from "@/components/LanguageProvider";
 import {
   CATEGORY_META,
   SOL_TRY_RATE,
   explorerAddressUrl,
   explorerTxUrl,
+  getCategoryLabel,
 } from "@/lib/constants";
 import { formatSol, formatTry, shortAddress } from "@/lib/format";
 import { subscribeSignals } from "@/lib/liveStore";
@@ -92,6 +95,9 @@ export default function SupplierView() {
     supplierBalances,
     refreshSupplierBalances,
   } = useAppState();
+  const { lang, t } = useLanguage();
+
+  const locale = lang === "en" ? "en-US" : "tr-TR";
 
   const [refreshing, setRefreshing] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -107,9 +113,9 @@ export default function SupplierView() {
     suppliers.find((item) => item.vkn === session?.supplierVkn) ?? null;
   const supplierVkn = supplier?.vkn ?? null;
 
- const myPayments = payments.filter(
-  (payment) => supplierVkn !== null && payment.supplierVkn === supplierVkn,
-);
+  const myPayments = payments.filter(
+    (payment) => supplierVkn !== null && payment.supplierVkn === supplierVkn,
+  );
 
   /* Panel açıkken bakiyeyi otomatik güncelle (açılışta + her 8 sn) */
   useEffect(() => {
@@ -202,16 +208,26 @@ export default function SupplierView() {
       <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
         <p>
-          İşletme kaydınız bulunamadı (tarayıcı verisi temizlenmiş olabilir).
-          Çıkış yapıp yeniden giriş yapın veya yeni işletme kaydı oluşturun.
+          {t(
+            "Your business registration was not found (browser data may have been cleared). Log out and log in again, or create a new business registration.",
+            "İşletme kaydınız bulunamadı (tarayıcı verisi temizlenmiş olabilir). Çıkış yapıp yeniden giriş yapın veya yeni işletme kaydı oluşturun.",
+          )}
         </p>
       </div>
     );
   }
 
   const meta = CATEGORY_META[supplier.sector];
+  const sectorLabel = getCategoryLabel(supplier.sector, lang);
   const balanceSol = supplierBalances[supplier.walletAddress] ?? 0;
   const totalReceived = myPayments.reduce((sum, p) => sum + p.amountSol, 0);
+
+  const infoItems: Array<[string, string]> = [
+    [t("City", "Şehir"), supplier.city],
+    [t("District", "İlçe"), supplier.district],
+    ["VKN", supplier.vkn],
+    [t("Sector", "Sektör"), sectorLabel],
+  ];
 
   return (
     <div className="space-y-8">
@@ -231,13 +247,15 @@ export default function SupplierView() {
             <div className="flex items-start gap-3">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
               <p className="flex-1 text-sm font-bold leading-snug">
-                Yeni Ödeme Geldi: +{formatSol(toast.amountSol)} SOL — Solana
-                Devnet Onaylı
+                {t(
+                  `New Payment Received: +${formatSol(toast.amountSol)} SOL — Confirmed on Solana Devnet`,
+                  `Yeni Ödeme Geldi: +${formatSol(toast.amountSol)} SOL — Solana Devnet Onaylı`,
+                )}
               </p>
               <button
                 type="button"
                 onClick={() => dismissToast(toast.id)}
-                aria-label="Bildirimi kapat"
+                aria-label={t("Dismiss notification", "Bildirimi kapat")}
                 className="rounded p-0.5 text-zinc-900/70 transition-colors hover:bg-emerald-300 hover:text-zinc-950"
               >
                 <X className="h-4 w-4" />
@@ -255,16 +273,18 @@ export default function SupplierView() {
       {flow && (
         <section
           key={flow.id}
-          aria-label="Canlı blockchain transferi"
+          aria-label={t("Live blockchain transfer", "Canlı blockchain transferi")}
           className="ap-flow-in rounded-2xl border border-emerald-500/40 bg-linear-to-r from-emerald-500/10 via-zinc-950/80 to-emerald-500/10 p-4 sm:p-5"
         >
           <p className="sr-only">
-            AidPulse Havuz ile işletme cüzdanı arasında +{formatSol(flow.amountSol)}{" "}
-            SOL Devnet transferi tamamlandı.
+            {t(
+              `A +${formatSol(flow.amountSol)} SOL Devnet transfer between the AidPulse Pool and the business wallet was completed.`,
+              `AidPulse Havuz ile işletme cüzdanı arasında +${formatSol(flow.amountSol)} SOL Devnet transferi tamamlandı.`,
+            )}
           </p>
           <p className="mb-3 flex items-center gap-2 text-xs font-semibold text-emerald-300">
             <Zap className="h-3.5 w-3.5" />
-            Canlı Blockchain Transferi
+            {t("Live Blockchain Transfer", "Canlı Blockchain Transferi")}
           </p>
 
           <div
@@ -277,7 +297,7 @@ export default function SupplierView() {
                 <Landmark className="h-5 w-5 text-emerald-300" />
               </span>
               <span className="text-[10px] font-semibold text-zinc-300 sm:text-xs">
-                AidPulse Havuz
+                {t("AidPulse Pool", "AidPulse Havuz")}
               </span>
             </div>
 
@@ -314,7 +334,7 @@ export default function SupplierView() {
                 </span>
               </span>
               <span className="text-[10px] font-semibold text-zinc-300 sm:text-xs">
-                İşletme Cüzdanı
+                {t("Business Wallet", "İşletme Cüzdanı")}
               </span>
             </div>
           </div>
@@ -335,7 +355,7 @@ export default function SupplierView() {
             <span
               className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${meta.bgClass} ${meta.textClass}`}
             >
-              {meta.label}
+              {sectorLabel}
             </span>
           </p>
         </div>
@@ -348,7 +368,7 @@ export default function SupplierView() {
           <RefreshCw
             className={`h-4 w-4 text-emerald-400 ${refreshing ? "animate-spin" : ""}`}
           />
-          Bakiyeyi Yenile
+          {t("Refresh Balance", "Bakiyeyi Yenile")}
         </button>
       </section>
 
@@ -356,15 +376,10 @@ export default function SupplierView() {
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold">
           <Building2 className="h-5 w-5 text-emerald-400" />
-          İşletme Bilgileri
+          {t("Business Information", "İşletme Bilgileri")}
         </h2>
         <dl className="mt-4 grid grid-cols-2 gap-3 text-sm lg:grid-cols-4">
-          {[
-            ["Şehir", supplier.city],
-            ["İlçe", supplier.district],
-            ["VKN", supplier.vkn],
-            ["Sektör", meta.label],
-          ].map(([label, value]) => (
+          {infoItems.map(([label, value]) => (
             <div
               key={label}
               className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
@@ -380,15 +395,18 @@ export default function SupplierView() {
         {/* Cüzdan ve QR */}
         <section className="flex gap-5 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
           <div className="shrink-0">
-            <FakeQr value={supplier.qrPayload} size={132} />
+            <RealQr
+              value={buildSolanaPayUri(supplier.walletAddress, supplier.vkn)}
+              size={148}
+            />
             <p className="mt-1 text-center text-[10px] text-zinc-500">
-              İşletme ödeme QR
+              {t("Business payment QR", "İşletme ödeme QR")} · VKN {supplier.vkn}
             </p>
           </div>
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-xs text-zinc-500">
               <Wallet className="h-3.5 w-3.5" />
-              Solana Devnet cüzdanı
+              {t("Solana Devnet wallet", "Solana Devnet cüzdanı")}
             </p>
             <a
               href={explorerAddressUrl(supplier.walletAddress)}
@@ -401,7 +419,9 @@ export default function SupplierView() {
               <ExternalLink className="h-3 w-3" />
             </a>
 
-            <p className="mt-4 text-xs text-zinc-500">Devnet bakiyesi (canlı)</p>
+            <p className="mt-4 text-xs text-zinc-500">
+              {t("Devnet balance (live)", "Devnet bakiyesi (canlı)")}
+            </p>
             <p
               className={`text-3xl font-bold tabular-nums ${
                 balanceSol > 0 ? "text-emerald-300" : ""
@@ -411,7 +431,7 @@ export default function SupplierView() {
             </p>
             <p className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-              Otomatik güncellenir
+              {t("Updates automatically", "Otomatik güncellenir")}
             </p>
           </div>
         </section>
@@ -419,13 +439,17 @@ export default function SupplierView() {
         {/* Özet */}
         <section className="grid grid-cols-2 gap-4">
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-            <p className="text-sm text-zinc-400">Alınan ödeme</p>
+            <p className="text-sm text-zinc-400">
+              {t("Payments received", "Alınan ödeme")}
+            </p>
             <p className="mt-2 text-3xl font-bold tabular-nums">
               {myPayments.length}
             </p>
           </div>
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-            <p className="text-sm text-zinc-400">Toplam tahsilat</p>
+            <p className="text-sm text-zinc-400">
+              {t("Total collected", "Toplam tahsilat")}
+            </p>
             <p className="mt-2 text-3xl font-bold tabular-nums">
               {formatSol(totalReceived)}
             </p>
@@ -438,15 +462,19 @@ export default function SupplierView() {
 
       {/* c) Gelen ödemeler */}
       <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-        <h2 className="text-lg font-semibold">Gelen Ödemeler</h2>
+        <h2 className="text-lg font-semibold">
+          {t("Incoming Payments", "Gelen Ödemeler")}
+        </h2>
         <p className="mt-1 text-sm text-zinc-400">
-          Yardımsever penceresinde onaylanan fişler burada sayfa yenilemeden
-          görünür.
+          {t(
+            "Receipts approved in the Helper window appear here without refreshing the page.",
+            "Yardımsever penceresinde onaylanan fişler burada sayfa yenilemeden görünür.",
+          )}
         </p>
 
         {myPayments.length === 0 ? (
           <p className="mt-4 rounded-lg border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-500">
-            Henüz ödeme alınmadı.
+            {t("No payments received yet.", "Henüz ödeme alınmadı.")}
           </p>
         ) : (
           <ul className="mt-4 space-y-3">
@@ -466,16 +494,16 @@ export default function SupplierView() {
                       +{formatSol(payment.amountSol)} SOL
                       {isNew && (
                         <span className="rounded-full bg-emerald-400 px-2 py-0.5 text-[10px] font-bold text-zinc-950">
-                          YENİ
+                          {t("NEW", "YENİ")}
                         </span>
                       )}
                     </span>
                     <span className="text-xs text-zinc-400">
-                      {new Date(payment.createdAt).toLocaleString("tr-TR")}
+                      {new Date(payment.createdAt).toLocaleString(locale)}
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-zinc-400">
-                    Fiş: {payment.receiptMerchant} · ≈{" "}
+                    {t("Receipt:", "Fiş:")} {payment.receiptMerchant} · ≈{" "}
                     {formatTry(payment.amountTry)} TL
                   </p>
                   <a

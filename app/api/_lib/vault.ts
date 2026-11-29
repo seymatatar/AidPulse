@@ -74,7 +74,11 @@ export interface VaultPayment {
   amountSol: number;
 }
 
-/** Kasa cüzdanından alıcıya GERÇEK Devnet SOL transferi (+ SPL Memo) yapar. */
+function formatSolTr(value: number): string {
+  return value.toLocaleString("tr-TR", { maximumFractionDigits: 4 });
+}
+
+/** Ortak havuz cüzdanından alıcıya GERÇEK Devnet SOL transferi (+ SPL Memo) yapar. */
 export async function payFromVault(
   recipient: PublicKey,
   amountSol: number,
@@ -89,9 +93,13 @@ export async function payFromVault(
   }
 
   const balance = await connection.getBalance(vault.publicKey, "confirmed");
-  if (balance < lamports + RENT_EXEMPT_MIN_LAMPORTS + FEE_BUFFER_LAMPORTS) {
+  const required = lamports + RENT_EXEMPT_MIN_LAMPORTS + FEE_BUFFER_LAMPORTS;
+  if (balance < required) {
+    const spendableSol =
+      Math.max(balance - RENT_EXEMPT_MIN_LAMPORTS - FEE_BUFFER_LAMPORTS, 0) /
+      LAMPORTS_PER_SOL;
     throw new Error(
-      "Kasa bakiyesi yetersiz. Önce bağışçı panelinden havuza Devnet SOL bağışlayın.",
+      `Havuz bakiyesi yetersiz: ödeme ${formatSolTr(amountSol)} SOL, harcanabilir havuz ${formatSolTr(spendableSol)} SOL. Havuza Devnet SOL bağışlayın veya faucet.solana.com'dan havuz adresine SOL gönderin.`,
     );
   }
 

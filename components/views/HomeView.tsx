@@ -20,23 +20,24 @@ import AidGlobe from "@/components/AidGlobe";
 import type { AidGlobeHub } from "@/components/AidGlobe";
 import PoolDonut from "@/components/PoolDonut";
 import { useAppState } from "@/components/AppStateProvider";
+import { useLanguage } from "@/components/LanguageProvider";
 import {
-  ALLOCATION_REASON_LABELS,
   CATEGORY_META,
   CATEGORY_ORDER,
   SOL_TRY_RATE,
   explorerTxUrl,
+  getAllocationReasonLabel,
+  getCategoryLabel,
 } from "@/lib/constants";
 import { formatSol, formatTry, shortAddress } from "@/lib/format";
 import type { PoolCategory, UserRole } from "@/types";
 
 type IconType = React.ComponentType<{ className?: string }>;
+type TFn = (en: string, tr: string) => string;
 
 /** Etkileşimli kart/butonlar için ortak yumuşak hover geçişi */
 const HOVER_LIFT =
   "transition-all duration-200 hover:-translate-y-0.5 hover:scale-[1.01]";
-
-const NEEDS_SOURCE_LABEL = "Doğrulanmış AFAD / Akredite STK Hub Verisi";
 
 /* -------------------------------------------------------------------------- */
 /*  Saha Hub verileri (demo amaçlı sabit örnek değerler)                      */
@@ -137,35 +138,48 @@ const AVERAGE_NEEDS = computeAverageNeeds();
 /*  Rol kartları ve metrikler                                                 */
 /* -------------------------------------------------------------------------- */
 
-const ROLE_CARDS: Array<{
+interface RoleCard {
   role: UserRole;
   title: string;
   description: string;
   icon: IconType;
   accent: string;
-}> = [
-  {
-    role: "donor",
-    title: "Bağışçı Girişi",
-    description: "Phantom bağla, tek havuza bağış yap, bağışının nerede kullanıldığını izle",
-    icon: Heart,
-    accent: "text-rose-400 bg-rose-500/10 ring-rose-500/30",
-  },
-  {
-    role: "supplier",
-    title: "Tedarikçi Girişi",
-    description: "10 haneli VKN ile işletme panelini aç, ödemeleri canlı izle",
-    icon: Store,
-    accent: "text-amber-400 bg-amber-500/10 ring-amber-500/30",
-  },
-  {
-    role: "volunteer",
-    title: "Saha Gönüllüsü Girişi",
-    description: "STK davet koduyla gir, kasada fiş denetle, teslimatı kanıtla",
-    icon: BadgeCheck,
-    accent: "text-emerald-400 bg-emerald-500/10 ring-emerald-500/30",
-  },
-];
+}
+
+function getRoleCards(t: TFn): RoleCard[] {
+  return [
+    {
+      role: "donor",
+      title: t("Donor Login", "Bağışçı Girişi"),
+      description: t(
+        "Connect Phantom, donate to the shared pool and track where your donation is used",
+        "Phantom bağla, ortak havuza bağış yap, bağışının nerede kullanıldığını izle",
+      ),
+      icon: Heart,
+      accent: "text-rose-400 bg-rose-500/10 ring-rose-500/30",
+    },
+    {
+      role: "supplier",
+      title: t("Supplier Login", "Tedarikçi Girişi"),
+      description: t(
+        "Open your business panel with a 10-digit VKN and watch payments live",
+        "10 haneli VKN ile işletme panelini aç, ödemeleri canlı izle",
+      ),
+      icon: Store,
+      accent: "text-amber-400 bg-amber-500/10 ring-amber-500/30",
+    },
+    {
+      role: "volunteer",
+      title: t("Field Volunteer Login", "Saha Gönüllüsü Girişi"),
+      description: t(
+        "Log in with an NGO invitation code, audit sales receipts, prove delivery",
+        "STK davet koduyla gir, satış fişi denetle, teslimatı kanıtla",
+      ),
+      icon: BadgeCheck,
+      accent: "text-emerald-400 bg-emerald-500/10 ring-emerald-500/30",
+    },
+  ];
+}
 
 interface Metric {
   label: string;
@@ -205,6 +219,13 @@ export default function HomeView() {
     payments,
     openLogin,
   } = useAppState();
+  const { lang, t } = useLanguage();
+
+  const locale = lang === "en" ? "en-US" : "tr-TR";
+  const needsSourceLabel = t(
+    "Verified AFAD / Accredited NGO Hub Data",
+    "Doğrulanmış AFAD / Akredite STK Hub Verisi",
+  );
 
   const [selectedHubId, setSelectedHubId] = useState<string | null>(null);
   const [donutMode, setDonutMode] = useState<DonutMode>("need");
@@ -232,9 +253,9 @@ export default function HomeView() {
     0,
   );
 
-  /* İhtiyaç dağılımı: aktif havuz, seçili Hub'ın (veya bölge ortalamasının) ihtiyaç yüzdelerine göre */
+  /* Planlanan dağılım (bilgi): mevcut ortak havuz, seçili Hub'ın (veya bölge ortalamasının) yüzdelerine göre */
   const activeNeeds = selectedHub ? selectedHub.needs : AVERAGE_NEEDS;
-  const needLedger: Record<PoolCategory, number> = {
+  const planLedger: Record<PoolCategory, number> = {
     water_food: (lotsTotalRemaining * activeNeeds.water_food) / 100,
     shelter: (lotsTotalRemaining * activeNeeds.shelter) / 100,
     clothing: (lotsTotalRemaining * activeNeeds.clothing) / 100,
@@ -245,7 +266,7 @@ export default function HomeView() {
     CATEGORY_ORDER[0],
   );
 
-  const donutLedger = donutMode === "need" ? needLedger : spentByCategory;
+  const donutLedger = donutMode === "need" ? planLedger : spentByCategory;
   const donutCenterSol = donutMode === "need" ? lotsTotalRemaining : totalSpent;
 
   /* Canlı zincir akışı: canlı bağışlar + yaşlandırmayla onaylanan ödemeler */
@@ -256,8 +277,14 @@ export default function HomeView() {
             id: `don-${lot.id}`,
             kind: "donation" as const,
             createdAt: lot.createdAt,
-            title: `${lot.donorLabel} havuza bağış yaptı`,
-            detail: "Bağış zincirde onaylandı ve havuza lot olarak eklendi.",
+            title: t(
+              `${lot.donorLabel} donated to the pool`,
+              `${lot.donorLabel} havuza bağış yaptı`,
+            ),
+            detail: t(
+              "The donation was confirmed on-chain and added to the shared pool as a lot.",
+              "Bağış zincirde onaylandı ve ortak havuza lot olarak eklendi.",
+            ),
             amountSol: lot.initialSol,
             txSignature: lot.txSignature,
           },
@@ -268,12 +295,15 @@ export default function HomeView() {
     id: `pay-${payment.id}`,
     kind: "payment" as const,
     createdAt: payment.createdAt,
-    title: `${payment.supplierName} (${payment.supplierDistrict}, ${payment.supplierCity}) ödeme aldı`,
-    detail: `Yaşlandırma dökümü: ${payment.slices
+    title: t(
+      `${payment.supplierName} (${payment.supplierDistrict}, ${payment.supplierCity}) received a payment`,
+      `${payment.supplierName} (${payment.supplierDistrict}, ${payment.supplierCity}) ödeme aldı`,
+    ),
+    detail: `${t("Aging breakdown:", "Yaşlandırma dökümü:")} ${payment.slices
       .map(
         (slice) =>
           `${slice.donorLabel} ${formatSol(slice.amountSol)} SOL (${
-            ALLOCATION_REASON_LABELS[slice.reason].split(" (")[0]
+            getAllocationReasonLabel(slice.reason, lang).split(" (")[0]
           })`,
       )
       .join(", ")}`,
@@ -286,45 +316,76 @@ export default function HomeView() {
 
   const metrics: Metric[] = [
     {
-      label: "Kasa Bakiyesi",
+      label: t("Pool Balance", "Havuz Bakiyesi"),
       value: vaultConfigured ? `${formatSol(poolSol)} SOL` : "—",
-      hint: `≈ ${formatTry(poolSol * SOL_TRY_RATE)} TL (Devnet, canlı)`,
+      hint: `≈ ${formatTry(poolSol * SOL_TRY_RATE)} TL ${t(
+        "(Devnet, live)",
+        "(Devnet, canlı)",
+      )}`,
       icon: Wallet,
       accent: "text-emerald-400 bg-emerald-500/10 ring-emerald-500/30",
     },
     {
-      label: "Toplam Teslimat",
+      label: t("Total Deliveries", "Toplam Teslimat"),
       value: String(stats.deliveries),
       hint:
         stats.paidSol > 0
-          ? `${formatSol(stats.paidSol)} SOL tedarikçilere ödendi`
-          : "Onaylanıp ödenen fiş sayısı",
+          ? t(
+              `${formatSol(stats.paidSol)} SOL paid to suppliers`,
+              `${formatSol(stats.paidSol)} SOL tedarikçilere ödendi`,
+            )
+          : t(
+              "Number of receipts approved and paid",
+              "Onaylanıp ödenen fiş sayısı",
+            ),
       icon: PackageCheck,
       accent: "text-sky-400 bg-sky-500/10 ring-sky-500/30",
     },
     {
-      label: "Engellenen Şüpheli İşlem",
+      label: t("Blocked Suspicious Transactions", "Engellenen Şüpheli İşlem"),
       value: String(stats.blocked),
       hint:
         stats.blockedTry > 0
-          ? `${formatTry(stats.blockedTry)} TL değerinde işlem engellendi`
-          : "AI tarafından reddedilen fişler",
+          ? t(
+              `Transactions worth ${formatTry(stats.blockedTry)} TL were blocked`,
+              `${formatTry(stats.blockedTry)} TL değerinde işlem engellendi`,
+            )
+          : t(
+              "Receipts rejected by AI",
+              "AI tarafından reddedilen fişler",
+            ),
       icon: ShieldAlert,
       accent: "text-amber-400 bg-amber-500/10 ring-amber-500/30",
     },
   ];
+
+  const roleCards = getRoleCards(t);
+
+  const donutDescription =
+    donutMode === "need"
+      ? t(
+          `Planned allocation of the current shared pool based on the need percentages of ${
+            selectedHub ? `the ${selectedHub.city} Hub` : "the average of the 5 Hubs"
+          } (informational). It shows the current balance in the pool, not the total disaster gap. Highest share: ${getCategoryLabel(topNeed, lang)}.`,
+          `Mevcut ortak havuzun ${selectedHub ? `${selectedHub.city} Hub'ının` : "5 Hub'ın ortalama"} ihtiyaç yüzdelerine göre planlanan dağılımı (bilgilendirme). Toplam afet açığını değil, havuzdaki mevcut bakiyeyi gösterir. En yüksek pay: ${getCategoryLabel(topNeed, lang)}.`,
+        )
+      : t(
+          "Category breakdown of payments made from the shared pool to suppliers.",
+          "Ortak havuzdan tedarikçilere yapılan ödemelerin kategori dağılımı.",
+        );
 
   return (
     <div className="space-y-8">
       <section className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Her kuruşun izini sürün.
+            {t("Trace every penny.", "Her kuruşun izini sürün.")}
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-zinc-400 sm:text-base">
-            AidPulse AI, afet yardımlarını Solana üzerinde şeffaf, anlık ve
-            doğrulanabilir hale getirir. Bu sayfa herkese açık Şeffaflık
-            Vitrini&apos;dir.
+            {t(
+              "AidPulse AI makes disaster relief transparent, instant and verifiable on Solana. This page is the public Transparency Showcase.",
+              "AidPulse AI, afet yardımlarını Solana üzerinde şeffaf, anlık ve doğrulanabilir hale getirir. Bu sayfa herkese açık Şeffaflık Vitrini'dir.",
+            )}
           </p>
         </div>
         <button
@@ -332,31 +393,46 @@ export default function HomeView() {
           onClick={() => openLogin()}
           className={`rounded-lg bg-emerald-500 px-5 py-2.5 font-semibold text-zinc-950 hover:bg-emerald-400 hover:shadow-lg hover:shadow-emerald-500/20 ${HOVER_LIFT}`}
         >
-          Giriş Yap
+          {t("Log in", "Giriş Yap")}
         </button>
       </section>
 
       {!vaultConfigured && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>
-            <code className="font-mono">NEXT_PUBLIC_VAULT_PUBLIC_KEY</code>{" "}
-            tanımlı değil veya geçersiz. <code className="font-mono">.env.local</code>{" "}
-            dosyasını kontrol edip geliştirme sunucusunu yeniden başlatın.
-          </p>
+          {lang === "en" ? (
+            <p>
+              <code className="font-mono">NEXT_PUBLIC_VAULT_PUBLIC_KEY</code> is
+              not set or invalid. Check your{" "}
+              <code className="font-mono">.env.local</code> file and restart the
+              development server.
+            </p>
+          ) : (
+            <p>
+              <code className="font-mono">NEXT_PUBLIC_VAULT_PUBLIC_KEY</code>{" "}
+              tanımlı değil veya geçersiz.{" "}
+              <code className="font-mono">.env.local</code> dosyasını kontrol
+              edip geliştirme sunucusunu yeniden başlatın.
+            </p>
+          )}
         </div>
       )}
 
       {balanceError && (
         <div className="flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>Kasa bakiyesi Devnet RPC üzerinden okunamadı. Birazdan tekrar deneyin.</p>
+          <p>
+            {t(
+              "The pool balance could not be read from the Devnet RPC. Please try again shortly.",
+              "Havuz bakiyesi Devnet RPC üzerinden okunamadı. Birazdan tekrar deneyin.",
+            )}
+          </p>
         </div>
       )}
 
       {/* Canlı özet metrikler */}
       <section
-        aria-label="Canlı özet metrikler"
+        aria-label={t("Live summary metrics", "Canlı özet metrikler")}
         className="grid grid-cols-1 gap-4 sm:grid-cols-3"
       >
         {metrics.map((metric) => {
@@ -383,7 +459,7 @@ export default function HomeView() {
                 <p className="text-xs text-zinc-500">{metric.hint}</p>
                 <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                  Canlı
+                  {t("Live", "Canlı")}
                 </span>
               </div>
             </div>
@@ -392,15 +468,22 @@ export default function HomeView() {
       </section>
 
       {/* Dünya haritası + Doğrulanmış Saha Hub'ları */}
-      <section aria-label="Doğrulanmış Saha Hub'ları" className="grid gap-6 lg:grid-cols-2">
+      <section
+        aria-label={t("Verified Field Hubs", "Doğrulanmış Saha Hub'ları")}
+        className="grid gap-6 lg:grid-cols-2"
+      >
         <AidGlobe hubs={GLOBE_HUBS} selectedHubId={selectedHubId} />
 
         <div className="space-y-4">
           <div>
-            <h2 className="text-lg font-semibold">Doğrulanmış Saha Hub&apos;ları</h2>
+            <h2 className="text-lg font-semibold">
+              {t("Verified Field Hubs", "Doğrulanmış Saha Hub'ları")}
+            </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              2023 deprem bölgesindeki AFAD / akredite STK Hub&apos;ları. Bir
-              şehre tıklayın: harita odaklansın, anlık ihtiyaçlar görünsün.
+              {t(
+                "AFAD / accredited NGO Hubs in the 2023 earthquake region. Click a city: the map focuses on it and live needs appear.",
+                "2023 deprem bölgesindeki AFAD / akredite STK Hub'ları. Bir şehre tıklayın: harita odaklansın, anlık ihtiyaçlar görünsün.",
+              )}
             </p>
           </div>
 
@@ -430,7 +513,7 @@ export default function HomeView() {
                       </span>
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
                         <BadgeCheck className="h-3 w-3" />
-                        Doğrulandı
+                        {t("Verified", "Doğrulandı")}
                       </span>
                     </div>
                     <p className="mt-1 text-sm text-zinc-300">{hub.hubName}</p>
@@ -451,7 +534,7 @@ export default function HomeView() {
                   </h3>
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                    Anlık ihtiyaç
+                    {t("Live need", "Anlık ihtiyaç")}
                   </span>
                 </div>
 
@@ -463,7 +546,7 @@ export default function HomeView() {
                       <li key={id}>
                         <div className="flex items-center justify-between text-sm">
                           <span className={`font-medium ${meta.textClass}`}>
-                            {meta.label}
+                            {getCategoryLabel(id, lang)}
                           </span>
                           <span className="tabular-nums text-zinc-300">%{pct}</span>
                         </div>
@@ -480,15 +563,21 @@ export default function HomeView() {
 
                 <p className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300">
                   <BadgeCheck className="h-3.5 w-3.5" />
-                  {NEEDS_SOURCE_LABEL}
+                  {needsSourceLabel}
                 </p>
                 <p className="mt-2 text-[10px] text-zinc-600">
-                  Gösterilen yüzdeler demo amaçlı örnek verilerdir.
+                  {t(
+                    "The percentages shown are sample data for demo purposes.",
+                    "Gösterilen yüzdeler demo amaçlı örnek verilerdir.",
+                  )}
                 </p>
               </>
             ) : (
               <p className="text-center text-sm text-zinc-500">
-                Anlık ihtiyaç yüzdelerini görmek için bir Hub kartına tıklayın.
+                {t(
+                  "Click a Hub card to see live need percentages.",
+                  "Anlık ihtiyaç yüzdelerini görmek için bir Hub kartına tıklayın.",
+                )}
               </p>
             )}
           </div>
@@ -496,29 +585,31 @@ export default function HomeView() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Canlı Saha İhtiyaç & Harcama Dağılımı */}
+        {/* Planlanan Dağılım (Bilgi) & Harcama Dağılımı */}
         <section
-          aria-label="Canlı Saha İhtiyaç ve Harcama Dağılımı"
+          aria-label={t(
+            "Planned allocation and spending breakdown",
+            "Planlanan dağılım ve harcama dağılımı",
+          )}
           className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6"
         >
           <h2 className="text-lg font-semibold">
-            Canlı Saha İhtiyaç &amp; Harcama Dağılımı
+            {t(
+              "Planned Allocation (Info) & Spending Breakdown",
+              "Planlanan Dağılım (Bilgi) & Harcama Dağılımı",
+            )}
           </h2>
-          <p className="mb-4 mt-1 text-sm text-zinc-400">
-            {donutMode === "need"
-              ? `Aktif havuzun, ${selectedHub ? `${selectedHub.city} Hub'ının` : "5 Hub'ın ortalama"} ihtiyaç yüzdelerine göre hedef dağılımı. En yüksek ihtiyaç: ${CATEGORY_META[topNeed].label}.`
-              : "Tek havuzdan tedarikçilere yapılan ödemelerin kategori dağılımı."}
-          </p>
+          <p className="mb-4 mt-1 text-sm text-zinc-400">{donutDescription}</p>
 
           <div
             role="group"
-            aria-label="Dağılım görünümü"
+            aria-label={t("Breakdown view", "Dağılım görünümü")}
             className="mb-5 grid grid-cols-2 gap-2"
           >
             {(
               [
-                ["need", "Saha İhtiyacı"],
-                ["spend", "Harcama"],
+                ["need", t("Planned Allocation (Info)", "Planlanan Dağılım (Bilgi)")],
+                ["spend", t("Spending", "Harcama")],
               ] as Array<[DonutMode, string]>
             ).map(([mode, label]) => (
               <button
@@ -540,34 +631,51 @@ export default function HomeView() {
           <PoolDonut
             ledger={donutLedger}
             centerLabel={
-              donutMode === "need" ? "İhtiyaca Göre Aktif Havuz" : "Tedarikçilere Ödenen"
+              donutMode === "need"
+                ? t("Planned Allocation (Pool)", "Planlanan Dağılım (Havuz)")
+                : t("Paid to Suppliers", "Tedarikçilere Ödenen")
             }
             centerSol={donutCenterSol}
             emptyHint={
-              donutMode === "need" ? "Havuzda aktif bağış yok" : "Henüz ödeme yok"
+              donutMode === "need"
+                ? t("No active balance in the pool", "Havuzda aktif bakiye yok")
+                : t("No payments yet", "Henüz ödeme yok")
             }
             focusCategory={donutMode === "need" ? topNeed : null}
           />
+
+          <p className="mt-4 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
+            ℹ️{" "}
+            {t(
+              "This breakdown is for information and allocation showcase only. Spending is not tied to a category: for example, even if the Medical Supplies share is low, a large receipt is paid from the lots in the pool in aging order as long as the shared pool has enough total balance.",
+              "Bu dağılım yalnızca bilgilendirme ve tahsis vitrinidir. Harcamalar kategoriye bağlı değildir: örneğin Tıbbi Malzeme payı düşük olsa bile ortak havuzda yeterli toplam bakiye varsa büyük tutarlı bir fiş, havuzdaki lotlardan yaşlandırma sırasıyla düşülerek ödenir.",
+            )}
+          </p>
         </section>
 
         {/* Havuz lotları */}
         <section
-          aria-label="Havuz lotları"
+          aria-label={t("Pool lots", "Havuz lotları")}
           className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6"
         >
-          <h2 className="text-lg font-semibold">Havuzdaki Bağış Lotları</h2>
+          <h2 className="text-lg font-semibold">
+            {t("Donation Lots in the Pool", "Havuzdaki Bağış Lotları")}
+          </h2>
           <p className="mb-4 mt-1 text-sm text-zinc-400">
-            Aktif lot toplamı:{" "}
+            {t("Active lot total:", "Aktif lot toplamı:")}{" "}
             <strong className="tabular-nums text-zinc-200">
               {formatSol(lotsTotalRemaining)} SOL
             </strong>
-            . Harcamalar yaşlandırma ve kırıntı süpürme kurallarıyla sırayla
-            tüketilir.
+            .{" "}
+            {t(
+              "The lot total is automatically synced with the Devnet pool balance; spending is consumed in order by the aging and dust-sweep rules.",
+              "Lot toplamı Devnet havuz bakiyesiyle otomatik eşitlenir; harcamalar yaşlandırma ve kırıntı süpürme kurallarıyla sırayla tüketilir.",
+            )}
           </p>
 
           {lots.length === 0 ? (
             <p className="rounded-lg border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-500">
-              Havuz bilgisi yükleniyor…
+              {t("Loading pool information…", "Havuz bilgisi yükleniyor…")}
             </p>
           ) : (
             <ul className="space-y-3">
@@ -590,7 +698,9 @@ export default function HomeView() {
                             : "bg-zinc-800 text-zinc-500"
                         }`}
                       >
-                        {lot.status === "active" ? "Aktif" : "Tükendi"}
+                        {lot.status === "active"
+                          ? t("Active", "Aktif")
+                          : t("Depleted", "Tükendi")}
                       </span>
                     </div>
                     <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-800">
@@ -601,9 +711,10 @@ export default function HomeView() {
                     </div>
                     <p className="mt-1.5 flex flex-wrap justify-between gap-x-3 text-xs tabular-nums text-zinc-400">
                       <span>
-                        Kalan {formatSol(lot.remainingSol)} / {formatSol(lot.initialSol)} SOL
+                        {t("Remaining", "Kalan")} {formatSol(lot.remainingSol)} /{" "}
+                        {formatSol(lot.initialSol)} SOL
                       </span>
-                      <span>{new Date(lot.createdAt).toLocaleString("tr-TR")}</span>
+                      <span>{new Date(lot.createdAt).toLocaleString(locale)}</span>
                     </p>
                   </li>
                 );
@@ -615,18 +726,22 @@ export default function HomeView() {
 
       {/* Herkese açık ödeme defteri */}
       <section
-        aria-label="Son dağıtımlar"
+        aria-label={t("Recent distributions", "Son dağıtımlar")}
         className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6"
       >
-        <h2 className="text-lg font-semibold">Son Dağıtımlar (Açık Defter)</h2>
+        <h2 className="text-lg font-semibold">
+          {t("Recent Distributions (Public Ledger)", "Son Dağıtımlar (Açık Defter)")}
+        </h2>
         <p className="mb-4 mt-1 text-sm text-zinc-400">
-          Her ödeme Solana Devnet&apos;te doğrulanabilir; fiş özeti zincire
-          yazılır.
+          {t(
+            "Every payment is verifiable on Solana Devnet; the receipt digest is written on-chain.",
+            "Her ödeme Solana Devnet'te doğrulanabilir; fiş özeti zincire yazılır.",
+          )}
         </p>
 
         {payments.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-500">
-            Henüz onaylanmış ödeme yok.
+            {t("No approved payments yet.", "Henüz onaylanmış ödeme yok.")}
           </p>
         ) : (
           <ul className="space-y-3">
@@ -643,7 +758,7 @@ export default function HomeView() {
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${meta.bgClass} ${meta.textClass}`}
                       >
-                        {meta.label}
+                        {getCategoryLabel(payment.category, lang)}
                       </span>
                       <span className="text-xs text-zinc-500">
                         {payment.supplierDistrict}, {payment.supplierCity}
@@ -654,13 +769,14 @@ export default function HomeView() {
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-zinc-400">
-                    Fiş: {payment.receiptMerchant} ·{" "}
-                    {new Date(payment.createdAt).toLocaleString("tr-TR")} · Kaynak:{" "}
+                    {t("Receipt:", "Fiş:")} {payment.receiptMerchant} ·{" "}
+                    {new Date(payment.createdAt).toLocaleString(locale)} ·{" "}
+                    {t("Source:", "Kaynak:")}{" "}
                     {payment.slices
                       .map(
                         (slice) =>
                           `${slice.donorLabel} (${formatSol(slice.amountSol)} SOL · ${
-                            ALLOCATION_REASON_LABELS[slice.reason].split(" (")[0]
+                            getAllocationReasonLabel(slice.reason, lang).split(" (")[0]
                           })`,
                       )
                       .join(", ")}
@@ -683,10 +799,10 @@ export default function HomeView() {
 
       {/* Rol giriş kartları */}
       <section
-        aria-label="Rol girişleri"
+        aria-label={t("Role logins", "Rol girişleri")}
         className="grid grid-cols-1 gap-4 md:grid-cols-3"
       >
-        {ROLE_CARDS.map((card) => {
+        {roleCards.map((card) => {
           const Icon = card.icon;
           return (
             <button
@@ -703,7 +819,7 @@ export default function HomeView() {
               <h3 className="mt-4 text-lg font-semibold">{card.title}</h3>
               <p className="mt-1 text-sm text-zinc-400">{card.description}</p>
               <span className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-emerald-400">
-                Giriş yap
+                {t("Log in", "Giriş yap")}
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
               </span>
             </button>
@@ -713,22 +829,24 @@ export default function HomeView() {
 
       {/* Canlı Zincir İşlem Akışı */}
       <section
-        aria-label="Canlı Zincir İşlem Akışı"
+        aria-label={t("Live On-Chain Activity Feed", "Canlı Zincir İşlem Akışı")}
         className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <Activity className="h-5 w-5 text-emerald-400" />
-            Canlı Zincir İşlem Akışı
+            {t("Live On-Chain Activity Feed", "Canlı Zincir İşlem Akışı")}
           </h2>
           <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-            Canlı
+            {t("Live", "Canlı")}
           </span>
         </div>
         <p className="mb-4 mt-1 text-sm text-zinc-400">
-          Bağışlar, yaşlandırmayla onaylanan SOL ödemeleri ve engellenen şüpheli
-          fişler. Diğer sekmelerdeki işlemler sayfa yenilemeden buraya düşer.
+          {t(
+            "Donations, SOL payments approved through aging, and blocked suspicious receipts. Transactions from other tabs appear here without refreshing the page.",
+            "Bağışlar, yaşlandırmayla onaylanan SOL ödemeleri ve engellenen şüpheli fişler. Diğer sekmelerdeki işlemler sayfa yenilemeden buraya düşer.",
+          )}
         </p>
 
         {stats.blocked > 0 && (
@@ -736,13 +854,24 @@ export default function HomeView() {
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
             <div className="text-sm">
               <p className="font-semibold text-rose-200">
-                {stats.blocked} şüpheli fiş AI tarafından engellendi
+                {t(
+                  `${stats.blocked} suspicious ${
+                    stats.blocked === 1 ? "receipt was" : "receipts were"
+                  } blocked by AI`,
+                  `${stats.blocked} şüpheli fiş AI tarafından engellendi`,
+                )}
               </p>
               <p className="mt-0.5 text-xs text-rose-200/80">
                 {stats.blockedTry > 0
-                  ? `Toplam ${formatTry(stats.blockedTry)} TL değerinde işlem · `
+                  ? t(
+                      `Transactions worth ${formatTry(stats.blockedTry)} TL in total · `,
+                      `Toplam ${formatTry(stats.blockedTry)} TL değerinde işlem · `,
+                    )
                   : ""}
-                Bu işlemlerden havuzdan 0 SOL çıktı.
+                {t(
+                  "0 SOL left the pool for these transactions.",
+                  "Bu işlemlerden havuzdan 0 SOL çıktı.",
+                )}
               </p>
             </div>
           </div>
@@ -750,8 +879,10 @@ export default function HomeView() {
 
         {feedEvents.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-500">
-            Henüz zincir işlemi yok. Bir bağış yapın veya Gönüllü penceresinden
-            fiş onaylatın.
+            {t(
+              "No on-chain activity yet. Make a donation or get a receipt approved from the Volunteer window.",
+              "Henüz zincir işlemi yok. Bir bağış yapın veya Gönüllü penceresinden fiş onaylatın.",
+            )}
           </p>
         ) : (
           <ul className="space-y-3">
@@ -800,7 +931,7 @@ export default function HomeView() {
                     </span>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-3 pl-11 text-xs text-zinc-500">
-                    <span>{new Date(event.createdAt).toLocaleString("tr-TR")}</span>
+                    <span>{new Date(event.createdAt).toLocaleString(locale)}</span>
                     <a
                       href={explorerTxUrl(event.txSignature)}
                       target="_blank"

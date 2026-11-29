@@ -7,50 +7,63 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { ArrowLeft, BadgeCheck, Heart, Store, X, Zap } from "lucide-react";
 import WalletButton from "@/components/WalletButton";
 import { useAppState } from "@/components/AppStateProvider";
+import { useLanguage } from "@/components/LanguageProvider";
 import {
-  CATEGORY_META,
   DEMO_STK_CODE,
   DEMO_SUPPLIER_NAME,
   DEMO_SUPPLIER_VKN,
   SUPPLIER_SECTORS,
+  getCategoryLabel,
   lookupStk,
 } from "@/lib/constants";
 import { shortAddress } from "@/lib/format";
 import type { PoolCategory, UserRole } from "@/types";
 
 type IconType = React.ComponentType<{ className?: string }>;
+type TFn = (en: string, tr: string) => string;
 
-const ROLE_CARDS: Array<{
+interface RoleCard {
   role: UserRole;
   title: string;
   description: string;
   icon: IconType;
   accent: string;
-}> = [
-  {
-    role: "donor",
-    title: "Bağışçı Girişi",
-    description:
-      "Phantom cüzdanını bağla, tek havuza bağış yap ve bağışının nerede kullanıldığını izle.",
-    icon: Heart,
-    accent: "text-rose-400 bg-rose-500/10 ring-rose-500/30",
-  },
-  {
-    role: "volunteer",
-    title: "Saha Gönüllüsü (Yardımsever)",
-    description:
-      "STK davet koduyla giriş yap, kasada fiş denetle ve sahada teslimatı kanıtla.",
-    icon: BadgeCheck,
-    accent: "text-emerald-400 bg-emerald-500/10 ring-emerald-500/30",
-  },
-  {
-    role: "supplier",
-    title: "Tedarikçi Girişi",
-    description: "10 haneli VKN ile işletme panelinize girin veya 15 sn'de kayıt olun.",
-    icon: Store,
-    accent: "text-amber-400 bg-amber-500/10 ring-amber-500/30",
-  },
-];
+}
+
+function getRoleCards(t: TFn): RoleCard[] {
+  return [
+    {
+      role: "donor",
+      title: t("Donor Login", "Bağışçı Girişi"),
+      description: t(
+        "Connect your Phantom wallet, donate to the single pool and track where your donation is used.",
+        "Phantom cüzdanını bağla, tek havuza bağış yap ve bağışının nerede kullanıldığını izle.",
+      ),
+      icon: Heart,
+      accent: "text-rose-400 bg-rose-500/10 ring-rose-500/30",
+    },
+    {
+      role: "volunteer",
+      title: t("Field Volunteer (Helper)", "Saha Gönüllüsü (Yardımsever)"),
+      description: t(
+        "Log in with an NGO invitation code, audit receipts at the checkout and prove delivery in the field.",
+        "STK davet koduyla giriş yap, kasada fiş denetle ve sahada teslimatı kanıtla.",
+      ),
+      icon: BadgeCheck,
+      accent: "text-emerald-400 bg-emerald-500/10 ring-emerald-500/30",
+    },
+    {
+      role: "supplier",
+      title: t("Supplier Login", "Tedarikçi Girişi"),
+      description: t(
+        "Enter your business panel with a 10-digit tax ID (VKN) or register in 15 seconds.",
+        "10 haneli VKN ile işletme panelinize girin veya 15 sn'de kayıt olun.",
+      ),
+      icon: Store,
+      accent: "text-amber-400 bg-amber-500/10 ring-amber-500/30",
+    },
+  ];
+}
 
 const inputClass =
   "mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 outline-hidden placeholder:text-zinc-600 focus:border-emerald-500";
@@ -62,19 +75,22 @@ const inputClass =
 function DonorLogin() {
   const { login } = useAppState();
   const { publicKey } = useWallet();
+  const { t } = useLanguage();
   const address = publicKey ? publicKey.toBase58() : null;
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-400">
-        Phantom cüzdanınızı bağlayın. Ardından Bağışçı Portalı&apos;na girip
-        Devnet SOL bağışlayabilirsiniz.
+        {t(
+          "Connect your Phantom wallet. Then you can enter the Donor Portal and donate Devnet SOL.",
+          "Phantom cüzdanınızı bağlayın. Ardından Bağışçı Portalı'na girip Devnet SOL bağışlayabilirsiniz.",
+        )}
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <WalletButton />
         {address && (
           <span className="font-mono text-xs text-emerald-300">
-            Bağlı: {shortAddress(address, 6)}
+            {t("Connected:", "Bağlı:")} {shortAddress(address, 6)}
           </span>
         )}
       </div>
@@ -91,11 +107,14 @@ function DonorLogin() {
         }}
         className="w-full rounded-lg bg-emerald-500 px-4 py-3 font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Bağışçı Portalına Gir
+        {t("Enter Donor Portal", "Bağışçı Portalına Gir")}
       </button>
       {!address && (
         <p className="text-xs text-zinc-500">
-          Devam etmek için önce cüzdanınızı bağlayın.
+          {t(
+            "Connect your wallet first to continue.",
+            "Devam etmek için önce cüzdanınızı bağlayın.",
+          )}
         </p>
       )}
     </div>
@@ -108,6 +127,7 @@ function DonorLogin() {
 
 function VolunteerLogin() {
   const { login } = useAppState();
+  const { t } = useLanguage();
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -115,7 +135,12 @@ function VolunteerLogin() {
     event.preventDefault();
     const stk = lookupStk(code);
     if (!stk) {
-      setError("Geçersiz STK davet kodu. Lütfen kurumunuzun verdiği kodu girin.");
+      setError(
+        t(
+          "Invalid NGO invitation code. Please enter the code provided by your organization.",
+          "Geçersiz STK davet kodu. Lütfen kurumunuzun verdiği kodu girin.",
+        ),
+      );
       return;
     }
     login({
@@ -130,7 +155,7 @@ function VolunteerLogin() {
     <form onSubmit={handleSubmit} className="space-y-4">
       <div>
         <label htmlFor="stk-code" className="text-sm font-medium">
-          STK Davet Kodu
+          {t("NGO Invitation Code", "STK Davet Kodu")}
         </label>
         <input
           id="stk-code"
@@ -140,7 +165,7 @@ function VolunteerLogin() {
             setCode(event.target.value);
             setError(null);
           }}
-          placeholder="Örn. AFAD-HTY-2026"
+          placeholder={t("e.g. AFAD-HTY-2026", "Örn. AFAD-HTY-2026")}
           autoComplete="off"
           className={`${inputClass} font-mono uppercase`}
         />
@@ -152,7 +177,7 @@ function VolunteerLogin() {
           }}
           className="mt-2 text-xs font-medium text-emerald-400 underline underline-offset-2 hover:text-emerald-300"
         >
-          Demo Kodu Doldur
+          {t("Fill Demo Code", "Demo Kodu Doldur")}
         </button>
       </div>
 
@@ -169,7 +194,7 @@ function VolunteerLogin() {
         type="submit"
         className="w-full rounded-lg bg-emerald-500 px-4 py-3 font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
       >
-        Saha Gönüllüsü Olarak Gir
+        {t("Sign In as Field Volunteer", "Saha Gönüllüsü Olarak Gir")}
       </button>
     </form>
   );
@@ -181,6 +206,7 @@ function VolunteerLogin() {
 
 function SupplierLogin() {
   const { login, suppliers, registerSupplier } = useAppState();
+  const { lang, t } = useLanguage();
   const [tab, setTab] = useState<"login" | "register">("login");
   const [error, setError] = useState<string | null>(null);
 
@@ -196,12 +222,22 @@ function SupplierLogin() {
 
   function loginWithVkn(value: string) {
     if (!/^\d{10}$/.test(value)) {
-      setError("VKN tam olarak 10 haneli bir sayı olmalıdır.");
+      setError(
+        t(
+          "The VKN must be exactly a 10-digit number.",
+          "VKN tam olarak 10 haneli bir sayı olmalıdır.",
+        ),
+      );
       return;
     }
     const supplier = suppliers.find((item) => item.vkn === value);
     if (!supplier) {
-      setError("Bu VKN ile kayıtlı işletme bulunamadı. Yeni işletme kaydı oluşturabilirsiniz.");
+      setError(
+        t(
+          "No business is registered with this VKN. You can create a new business registration.",
+          "Bu VKN ile kayıtlı işletme bulunamadı. Yeni işletme kaydı oluşturabilirsiniz.",
+        ),
+      );
       return;
     }
     login({
@@ -221,15 +257,25 @@ function SupplierLogin() {
     event.preventDefault();
     const name = businessName.trim();
     if (name.length < 2) {
-      setError("Lütfen işletme adını girin.");
+      setError(t("Please enter the business name.", "Lütfen işletme adını girin."));
       return;
     }
     if (!/^\d{10}$/.test(regVkn)) {
-      setError("VKN tam olarak 10 haneli bir sayı olmalıdır.");
+      setError(
+        t(
+          "The VKN must be exactly a 10-digit number.",
+          "VKN tam olarak 10 haneli bir sayı olmalıdır.",
+        ),
+      );
       return;
     }
     if (city.trim().length < 2 || district.trim().length < 2) {
-      setError("Lütfen şehir ve ilçe bilgisini girin.");
+      setError(
+        t(
+          "Please enter the city and district.",
+          "Lütfen şehir ve ilçe bilgisini girin.",
+        ),
+      );
       return;
     }
     const result = registerSupplier({
@@ -256,15 +302,15 @@ function SupplierLogin() {
     setError(null);
   };
 
+  const tabItems: ReadonlyArray<readonly ["login" | "register", string]> = [
+    ["login", t("Log in with VKN", "VKN ile Giriş")],
+    ["register", t("New Business Registration", "Yeni İşletme Kaydı")],
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1">
-        {(
-          [
-            ["login", "VKN ile Giriş"],
-            ["register", "Yeni İşletme Kaydı"],
-          ] as const
-        ).map(([id, label]) => (
+        {tabItems.map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -284,7 +330,7 @@ function SupplierLogin() {
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
             <label htmlFor="login-vkn" className="text-sm font-medium">
-              İşletme VKN (10 haneli)
+              {t("Business VKN (10 digits)", "İşletme VKN (10 haneli)")}
             </label>
             <input
               id="login-vkn"
@@ -305,7 +351,7 @@ function SupplierLogin() {
             type="submit"
             className="w-full rounded-lg bg-emerald-500 px-4 py-3 font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
           >
-            İşletme Paneline Gir
+            {t("Enter Business Panel", "İşletme Paneline Gir")}
           </button>
 
           <button
@@ -313,7 +359,7 @@ function SupplierLogin() {
             onClick={() => loginWithVkn(DEMO_SUPPLIER_VKN)}
             className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm font-medium transition-colors hover:border-emerald-500/60"
           >
-            Demo İşletmesiyle Gir ·{" "}
+            {t("Sign in with Demo Business", "Demo İşletmesiyle Gir")} ·{" "}
             <span className="text-zinc-400">
               {DEMO_SUPPLIER_NAME} ({DEMO_SUPPLIER_VKN})
             </span>
@@ -323,20 +369,20 @@ function SupplierLogin() {
         <form onSubmit={handleRegister} className="space-y-3">
           <div>
             <label htmlFor="reg-name" className="text-sm font-medium">
-              İşletme Adı
+              {t("Business Name", "İşletme Adı")}
             </label>
             <input
               id="reg-name"
               type="text"
               value={businessName}
               onChange={(event) => setBusinessName(event.target.value)}
-              placeholder="Örn. Çınar Market"
+              placeholder={t("e.g. Cinar Market", "Örn. Çınar Market")}
               className={inputClass}
             />
           </div>
           <div>
             <label htmlFor="reg-vkn" className="text-sm font-medium">
-              VKN (10 haneli)
+              {t("VKN (10 digits)", "VKN (10 haneli)")}
             </label>
             <input
               id="reg-vkn"
@@ -354,7 +400,7 @@ function SupplierLogin() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="reg-city" className="text-sm font-medium">
-                Şehir
+                {t("City", "Şehir")}
               </label>
               <input
                 id="reg-city"
@@ -367,7 +413,7 @@ function SupplierLogin() {
             </div>
             <div>
               <label htmlFor="reg-district" className="text-sm font-medium">
-                İlçe
+                {t("District", "İlçe")}
               </label>
               <input
                 id="reg-district"
@@ -381,7 +427,7 @@ function SupplierLogin() {
           </div>
           <div>
             <label htmlFor="reg-sector" className="text-sm font-medium">
-              Sektör
+              {t("Sector", "Sektör")}
             </label>
             <select
               id="reg-sector"
@@ -391,7 +437,7 @@ function SupplierLogin() {
             >
               {SUPPLIER_SECTORS.map((id) => (
                 <option key={id} value={id}>
-                  {CATEGORY_META[id].label}
+                  {getCategoryLabel(id, lang)}
                 </option>
               ))}
             </select>
@@ -402,11 +448,16 @@ function SupplierLogin() {
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-3 font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
           >
             <Zap className="h-4 w-4" />
-            15 Saniyede Kayıt Ol & Cüzdan Oluştur
+            {t(
+              "Register in 15 Seconds & Create Wallet",
+              "15 Saniyede Kayıt Ol & Cüzdan Oluştur",
+            )}
           </button>
           <p className="text-xs text-zinc-500">
-            Demo: Solana Devnet cüzdanı otomatik oluşturulur, gizli anahtar
-            saklanmaz.
+            {t(
+              "Demo: a Solana Devnet wallet is created automatically; the private key is not stored.",
+              "Demo: Solana Devnet cüzdanı otomatik oluşturulur, gizli anahtar saklanmaz.",
+            )}
           </p>
         </form>
       )}
@@ -429,6 +480,7 @@ function SupplierLogin() {
 
 function LoginDialog() {
   const { closeLogin, loginInitialRole } = useAppState();
+  const { t } = useLanguage();
   const [mode, setMode] = useState<UserRole | null>(loginInitialRole);
 
   useEffect(() => {
@@ -439,7 +491,8 @@ function LoginDialog() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeLogin]);
 
-  const activeCard = ROLE_CARDS.find((card) => card.role === mode) ?? null;
+  const roleCards = getRoleCards(t);
+  const activeCard = roleCards.find((card) => card.role === mode) ?? null;
 
   return (
     <div
@@ -449,7 +502,7 @@ function LoginDialog() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Giriş yap"
+        aria-label={t("Log in", "Giriş yap")}
         onClick={(event) => event.stopPropagation()}
         className="w-full max-w-3xl rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl"
       >
@@ -462,22 +515,27 @@ function LoginDialog() {
                 className="mb-2 flex items-center gap-1 text-sm text-zinc-400 hover:text-zinc-100"
               >
                 <ArrowLeft className="h-4 w-4" />
-                Rol seçimine dön
+                {t("Back to role selection", "Rol seçimine dön")}
               </button>
             ) : null}
             <h2 className="text-xl font-bold">
-              {activeCard ? activeCard.title : "AidPulse AI'a Giriş"}
+              {activeCard
+                ? activeCard.title
+                : t("Log in to AidPulse AI", "AidPulse AI'a Giriş")}
             </h2>
             {!activeCard && (
               <p className="mt-1 text-sm text-zinc-400">
-                Rolünüzü seçin. Ana sayfadaki şeffaflık vitrini herkese açıktır.
+                {t(
+                  "Select your role. The transparency showcase on the home page is open to everyone.",
+                  "Rolünüzü seçin. Ana sayfadaki şeffaflık vitrini herkese açıktır.",
+                )}
               </p>
             )}
           </div>
           <button
             type="button"
             onClick={closeLogin}
-            aria-label="Kapat"
+            aria-label={t("Close", "Kapat")}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <X className="h-5 w-5" />
@@ -487,7 +545,7 @@ function LoginDialog() {
         <div className="mt-6">
           {!activeCard ? (
             <div className="grid gap-4 md:grid-cols-3">
-              {ROLE_CARDS.map((card) => {
+              {roleCards.map((card) => {
                 const Icon = card.icon;
                 return (
                   <button

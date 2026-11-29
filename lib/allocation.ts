@@ -1,6 +1,7 @@
 // lib/allocation.ts
-// Yaşlandırmalı & kırıntı süpürmeli dağıtım algoritması (saf fonksiyonlar).
+// Yaşlandırmalı & kırıntı süpürmeli dağıtım algoritması + Devnet havuz eşitlemesi (saf fonksiyonlar).
 
+import type { Lang } from "@/components/LanguageProvider";
 import type { AllocationReason, AllocationSlice, PoolLot } from "@/types";
 
 /** Bu değerin altındaki (veya eşit) bakiyeler "kırıntı" sayılır */
@@ -12,6 +13,19 @@ export const DUST_SMALL_BALANCE_SOL = 0.1;
 export const AGING_WEIGHT_PER_HOUR = 0.04;
 /** Demo önceliği verilen cüzdanın lotuna eklenen puan */
 export const PRIORITY_BONUS = 5;
+
+/**
+ * Havuz cüzdanında harcanamaz bırakılan tutar (rent-exempt minimum + ücret payı).
+ * Sunucu tarafındaki kontrolden (app/api/_lib/vault.ts) biraz daha temkinlidir;
+ * böylece lot toplamı hiçbir zaman sunucunun ödeyebileceğinden fazla görünmez.
+ */
+export const VAULT_RESERVE_SOL = 0.001;
+/** Havuz cüzdanında lotlara yansımamış bakiyeyi temsil eden lotun kimliği */
+export const VAULT_LOT_ID = "lot-vault-balance";
+/** Bu cüzdan adı, Devnet havuz bakiyesinden gelen "ortak havuz" lotlarını işaretler */
+export const POOL_VAULT_WALLET = "pool-vault";
+/** Eşitleme toleransı (SOL): işlem ücretlerinden kaynaklanan küçük farklar yok sayılır */
+const RECONCILE_TOLERANCE_SOL = 0.0005;
 
 const EPSILON = 1e-9;
 const HOUR_MS = 3_600_000;
@@ -35,6 +49,10 @@ export function isDustLot(lot: PoolLot, nowMs: number): boolean {
   );
 }
 
+export function isDemoLot(lot: PoolLot): boolean {
+  return lot.donorWallet.startsWith("demo-");
+}
+
 export function totalRemainingSol(lots: PoolLot[]): number {
   return round9(
     lots.reduce(
@@ -44,18 +62,23 @@ export function totalRemainingSol(lots: PoolLot[]): number {
   );
 }
 
-/** Demo için hazır 3 örnek lot: 96 sa önce 0.05, 18 sa önce 0.40, 2 sa önce 1.50 SOL */
+/** Havuz cüzdanının harcanabilir bakiyesi (rezerv düşülmüş) */
+export function getSpendableSol(vaultSol: number): number {
+  return round9(Math.max(vaultSol - VAULT_RESERVE_SOL, 0));
+}
+
+/** Demo için hazır 3 örnek lot */
 export function createDemoLots(nowMs: number): PoolLot[] {
   const make = (index: number, sol: number, hoursAgo: number): PoolLot => ({
     id: `lot-demo-${index}`,
-    donorWallet: `demo-bagisci-${index}`,
-    donorLabel: `Örnek Bağışçı ${index}`,
+    donorWallet: `demo-donor-${index}`,
+    donorLabel: `Example Donor ${index}`,
     initialSol: sol,
     remainingSol: sol,
     createdAt: new Date(nowMs - hoursAgo * HOUR_MS).toISOString(),
     status: "active",
   });
-  return [make(1, 0.05, 96), make(2, 0.4, 18), make(3, 1.5, 2)];
+  return [make(1, 1.35, 96), make(2, 1.55, 18), make(3, 2.8952, 2)];
 }
 
 export function createLiveLot(params: {
@@ -78,6 +101,155 @@ export function createLiveLot(params: {
   };
 }
 
+/**
+ * Kayıtlı örnek/havuz/bağışçı etiketlerini aktif dile göre biçimlendirir.
+ * Böylece dil değiştiğinde eski veya Türkçe kayıtlı etiketler de tutarlı görünür.
+ */
+export function formatLotDonorLabel(label: string, lang: Lang): string {
+  const trimmed = label.trim();
+
+  const trExampleMatch = /^Örnek Bağışçı\s+(\d+)$/i.exec(trimmed);
+  if (trExampleMatch) {
+    return lang === "en"
+      ? `Example Donor ${trExampleMatch[1]}`
+      : `Örnek Bağışçı ${trExampleMatch[1]}`;
+  }
+
+  const enExampleMatch = /^Example Donor\s+(\d+)$/i.exec(trimmed);
+  if (enExampleMatch) {
+    return lang === "en"
+      ? `Example Donor ${enExampleMatch[1]}`
+      : `Örnek Bağışçı ${enExampleMatch[1]}`;
+  }
+
+  if (
+    trimmed === "Ortak Havuz Bakiyesi" ||
+    trimmed === "Shared Pool Balance"
+  ) {
+    return lang === "en" ? "Shared Pool Balance" : "Ortak Havuz Bakiyesi";
+  }
+
+  const trDonorMatch = /^Bağışçı\s+(.+)$/i.exec(trimmed);
+  if (trDonorMatch) {
+    return lang === "en"
+      ? `Donor ${trDonorMatch[1]}`
+      : `Bağışçı ${trDonorMatch[1]}`;
+  }
+
+  const enDonorMatch = /^Donor\s+(.+)$/i.exec(trimmed);
+  if (enDonorMatch) {
+    return lang === "en"
+      ? `Donor ${enDonorMatch[1]}`
+      : `Bağışçı ${enDonorMatch[1]}`;
+  }
+
+  return label;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Devnet havuz bakiyesi ile lot toplamının eşitlenmesi                      */
+/* -------------------------------------------------------------------------- */
+
+export interface ReconcileResult {
+  lots: PoolLot[];
+  changed: boolean;
+}
+
+/**
+ * Aktif lot toplamını, Devnet havuz cüzdanının harcanabilir bakiyesine eşitler.
+ */
+export function reconcileLotsWithVault(
+  lots: PoolLot[],
+  vaultSol: number,
+  nowMs: number,
+): ReconcileResult {
+  const spendable = getSpendableSol(vaultSol);
+  const activeTotal = totalRemainingSol(lots);
+  const diff = round9(spendable - activeTotal);
+
+  if (Math.abs(diff) <= RECONCILE_TOLERANCE_SOL) {
+    return { lots, changed: false };
+  }
+
+  const updated: PoolLot[] = lots.map((lot) => ({ ...lot }));
+
+  // Zincirde fazlalık var: ortak havuz lotuna ekle
+  if (diff > 0) {
+    const existing = updated.find(
+      (lot) => lot.id === VAULT_LOT_ID && lot.status === "active",
+    );
+    if (existing) {
+      existing.remainingSol = round9(existing.remainingSol + diff);
+      existing.initialSol = round9(existing.initialSol + diff);
+    } else {
+      const idTaken = updated.some((lot) => lot.id === VAULT_LOT_ID);
+      updated.push({
+        id: idTaken ? `${VAULT_LOT_ID}-${nowMs.toString(36)}` : VAULT_LOT_ID,
+        donorWallet: POOL_VAULT_WALLET,
+        donorLabel: "Shared Pool Balance",
+        initialSol: diff,
+        remainingSol: diff,
+        createdAt: new Date(nowMs).toISOString(),
+        status: "active",
+      });
+    }
+    return { lots: updated, changed: true };
+  }
+
+  // Lotlar zincirden fazla: kes
+  let toCut = round9(-diff);
+
+  const cut = (lot: PoolLot, amount: number, rebase: boolean) => {
+    const take = round9(Math.min(lot.remainingSol, amount));
+    lot.remainingSol = round9(lot.remainingSol - take);
+    if (rebase) {
+      lot.initialSol = Math.max(round9(lot.initialSol - take), lot.remainingSol);
+    }
+    if (lot.remainingSol <= EPSILON) {
+      lot.remainingSol = 0;
+      lot.status = "drained";
+    }
+    toCut = round9(toCut - take);
+  };
+
+  // 1) Ortak havuz lotları
+  for (const lot of updated) {
+    if (toCut <= EPSILON) break;
+    if (lot.donorWallet === POOL_VAULT_WALLET && lot.status === "active") {
+      cut(lot, toCut, true);
+    }
+  }
+
+  // 2) Demo lotlar: en büyükten başla (kırıntı/eski lot hikâyesi korunur)
+  const demoLots = updated
+    .filter((lot) => isDemoLot(lot) && lot.status === "active")
+    .sort((a, b) => b.remainingSol - a.remainingSol);
+  for (const lot of demoLots) {
+    if (toCut <= EPSILON) break;
+    cut(lot, toCut, true);
+  }
+
+  // 3) Gerçek bağış lotları: en yeniden başla
+  const realLots = updated
+    .filter(
+      (lot) =>
+        !isDemoLot(lot) &&
+        lot.donorWallet !== POOL_VAULT_WALLET &&
+        lot.status === "active",
+    )
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  for (const lot of realLots) {
+    if (toCut <= EPSILON) break;
+    cut(lot, toCut, false);
+  }
+
+  return { lots: updated, changed: true };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Dağıtım                                                                   */
+/* -------------------------------------------------------------------------- */
+
 export interface AllocateOptions {
   /** Demo: bu cüzdanın aktif lotlarına öncelik puanı eklenir */
   priorityWallet?: string | null;
@@ -87,21 +259,10 @@ export interface AllocationResult {
   lots: PoolLot[];
   slices: AllocationSlice[];
   allocatedSol: number;
-  /** Havuz yetmezse karşılanamayan tutar */
+  /** Lotlar yetmezse karşılanamayan tutar */
   shortfallSol: number;
 }
 
-/**
- * Havuzdan `requiredSol` kadar tutarı sıralı tüketimle çeker (yüzdeli çekim yok).
- *
- * 1) Kırıntı süpürme: bakiyesi <= 0.05 SOL (veya 72+ saattir bekleyen küçük bakiye)
- *    olan lotlar maksimum önceliktedir; en eskisinden başlanır.
- * 2) Yaşlandırma: diğer lotlar için
- *    score = (remainingSol / maxRemaining) + 0.04 * waitingHours
- *    en yüksek skorlu lot önce tüketilir.
- *
- * Girdi dizisini değiştirmez; güncellenmiş kopyaları döndürür.
- */
 export function allocateFromPool(
   lots: PoolLot[],
   requiredSol: number,

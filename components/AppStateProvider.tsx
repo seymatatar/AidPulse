@@ -14,7 +14,13 @@ import {
 import type { ReactNode } from "react";
 import { useConnection } from "@solana/wallet-adapter-react";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { allocateFromPool, createLiveLot } from "@/lib/allocation";
+import {
+  POOL_VAULT_WALLET,
+  allocateFromPool,
+  createLiveLot,
+  getSpendableSol,
+  reconcileLotsWithVault,
+} from "@/lib/allocation";
 import {
   DEMO_FAVOR_LATEST_DONOR,
   SOL_TRY_RATE,
@@ -33,6 +39,7 @@ import {
   subscribeSignals,
 } from "@/lib/liveStore";
 import type {
+  AllocationSlice,
   AuditStats,
   DonorNotification,
   PaymentRecord,
@@ -42,6 +49,9 @@ import type {
   UserRole,
   UserSession,
 } from "@/types";
+
+/** Bir ödeme akışı boyunca lot eşitlemesinin durdurulacağı azami süre */
+const PAYMENT_LOCK_MS = 120_000;
 
 /* -------------------------------------------------------------------------- */
 /*  Tipler                                                                    */
@@ -88,6 +98,8 @@ interface AppState {
 
   /* Zincir (Devnet) */
   vaultSol: number | null;
+  /** Havuz cüzdanının harcanabilir bakiyesi (rent/ücret rezervi düşülmüş) */
+  poolSpendableSol: number;
   vaultConfigured: boolean;
   balanceError: boolean;
   refreshVaultBalance: () => Promise<void>;
@@ -106,6 +118,10 @@ interface AppState {
   addLiveDonation: (input: LiveDonationInput) => void;
   recordApprovedPayment: (input: ApprovedPaymentInput) => PaymentRecord | null;
   recordRejectedAudit: (blockedTry: number) => void;
+  /** Ödeme akışı başlarken çağrılır: lot/havuz eşitlemesini geçici durdurur */
+  beginPaymentFlow: () => void;
+  /** Ödeme akışı bitince çağrılır: kilidi kaldırıp lotları havuzla eşitler */
+  endPaymentFlow: () => void;
 }
 
 function newId(prefix: string): string {
@@ -153,6 +169,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     Record<string, number>
   >({});
 
+  const vaultSolRef = useRef<number | null>(null);
+
   const suppliers = shared.suppliers;
   const suppliersRef = useRef<Supplier[]>([]);
   useEffect(() => {
@@ -181,7 +199,52 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }, []);
   const closeLogin = useCallback(() => setLoginOpen(false), []);
 
-  /* ----------------------------- Kasa bakiyesi ----------------------------- */
+  /* ------------------- Lot ↔ Devnet havuz bakiyesi eşitlemesi ------------------- */
+
+  const reconcilePool = useCallback(() => {
+    const vaultBalance = vaultSolRef.current;
+    if (vaultBalance === null) return;
+
+    const snapshot = getSharedSnapshot();
+    const now = Date.now();
+    if (snapshot.paymentLockUntil > now) return;
+    if (!reconcileLotsWithVault(snapshot.lots, vaultBalance, now).changed) return;
+
+    mutateShared((state) => {
+      const stamp = Date.now();
+      if (state.paymentLockUntil > stamp) return { state };
+      const result = reconcileLotsWithVault(state.lots, vaultBalance, stamp);
+      return result.changed
+        ? { state: { ...state, lots: result.lots } }
+        : { state };
+    });
+  }, []);
+
+  const applyVaultBalance = useCallback(
+    (sol: number) => {
+      vaultSolRef.current = sol;
+      setVaultSol(sol);
+      //reconcilePool();
+    },
+    [],
+  );
+
+  const beginPaymentFlow = useCallback(() => {
+    mutateShared((state) => ({
+      state: { ...state, paymentLockUntil: Date.now() + PAYMENT_LOCK_MS },
+    }));
+  }, []);
+
+  const endPaymentFlow = useCallback(() => {
+    mutateShared((state) =>
+      state.paymentLockUntil === 0
+        ? { state }
+        : { state: { ...state, paymentLockUntil: 0 } },
+    );
+    reconcilePool();
+  }, [reconcilePool]);
+
+  /* ----------------------------- Havuz (kasa) bakiyesi ----------------------------- */
 
   useEffect(() => {
     if (!VAULT_PUBKEY) return;
@@ -191,7 +254,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       .getBalance(VAULT_PUBKEY, "confirmed")
       .then((lamports) => {
         if (cancelled) return;
-        setVaultSol(lamports / LAMPORTS_PER_SOL);
+        applyVaultBalance(lamports / LAMPORTS_PER_SOL);
         setBalanceError(false);
       })
       .catch(() => {
@@ -202,7 +265,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     try {
       subscriptionId = connection.onAccountChange(
         VAULT_PUBKEY,
-        (info) => setVaultSol(info.lamports / LAMPORTS_PER_SOL),
+        (info) => applyVaultBalance(info.lamports / LAMPORTS_PER_SOL),
         "confirmed",
       );
     } catch {
@@ -217,18 +280,18 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           .catch(() => undefined);
       }
     };
-  }, [connection]);
+  }, [connection, applyVaultBalance]);
 
   const refreshVaultBalance = useCallback(async () => {
     if (!VAULT_PUBKEY) return;
     try {
       const lamports = await connection.getBalance(VAULT_PUBKEY, "confirmed");
-      setVaultSol(lamports / LAMPORTS_PER_SOL);
+      applyVaultBalance(lamports / LAMPORTS_PER_SOL);
       setBalanceError(false);
     } catch {
       setBalanceError(true);
     }
-  }, [connection]);
+  }, [connection, applyVaultBalance]);
 
   /* ------------------------- Tedarikçi bakiyeleri (zincir) ------------------------- */
 
@@ -340,27 +403,32 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const addLiveDonation = useCallback((input: LiveDonationInput) => {
-    mutateShared((state) => {
-      const lot = createLiveLot({
-        id: newId("lot"),
-        donorWallet: input.walletAddress,
-        donorLabel: `Bağışçı ${shortAddress(input.walletAddress)}`,
-        amountSol: input.amountSol,
-        nowMs: Date.now(),
-        txSignature: input.txSignature,
+  const addLiveDonation = useCallback(
+    (input: LiveDonationInput) => {
+      mutateShared((state) => {
+        const lot = createLiveLot({
+          id: newId("lot"),
+          donorWallet: input.walletAddress,
+          donorLabel: `Bağışçı ${shortAddress(input.walletAddress)}`,
+          amountSol: input.amountSol,
+          nowMs: Date.now(),
+          txSignature: input.txSignature,
+        });
+        return {
+          state: {
+            ...state,
+            lots: [...state.lots, lot],
+            focusDonorWallet: DEMO_FAVOR_LATEST_DONOR
+              ? input.walletAddress
+              : state.focusDonorWallet,
+          },
+        };
       });
-      return {
-        state: {
-          ...state,
-          lots: [...state.lots, lot],
-          focusDonorWallet: DEMO_FAVOR_LATEST_DONOR
-            ? input.walletAddress
-            : state.focusDonorWallet,
-        },
-      };
-    });
-  }, []);
+      // Bağış zincirde zaten havuza girdi; lot toplamını bakiyeyle yeniden eşitle
+      reconcilePool();
+    },
+    [reconcilePool],
+  );
 
   const recordApprovedPayment = useCallback(
     (input: ApprovedPaymentInput): PaymentRecord | null => {
@@ -370,6 +438,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         const nowMs = Date.now();
         const createdAt = new Date(nowMs).toISOString();
 
+        // Kategori sınırı yok: tutar ortak havuzdaki lotlardan yaşlandırma sırasıyla düşülür
         const allocation = allocateFromPool(
           state.lots,
           input.amountSol,
@@ -380,6 +449,19 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
               : null,
           },
         );
+
+        // Ödeme zincirde zaten yapıldı; lotlar geride kalmışsa fark ortak havuza yazılır
+        const slices: AllocationSlice[] = [...allocation.slices];
+        if (allocation.shortfallSol > 1e-9) {
+          slices.push({
+            lotId: "lot-vault-unallocated",
+            donorWallet: POOL_VAULT_WALLET,
+            donorLabel: "Ortak Havuz Bakiyesi",
+            amountSol: allocation.shortfallSol,
+            reason: "balance_priority",
+            drainedCompletely: false,
+          });
+        }
 
         const payment: PaymentRecord = {
           id: newId("pay"),
@@ -396,11 +478,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           receiptMerchant: input.receiptMerchant,
           txSignature: input.txSignature,
           receiptHash: input.receiptHash,
-          slices: allocation.slices,
+          slices,
         };
 
-        const notifications: DonorNotification[] = allocation.slices.map(
-          (slice) => ({
+        const notifications: DonorNotification[] = slices
+          .filter((slice) => slice.donorWallet !== POOL_VAULT_WALLET)
+          .map((slice) => ({
             id: newId("ntf"),
             createdAt,
             donorWallet: slice.donorWallet,
@@ -412,8 +495,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
             txSignature: input.txSignature,
             receiptHash: input.receiptHash,
             allocationReason: slice.reason,
-          }),
-        );
+          }));
 
         out.payment = payment;
 
@@ -462,6 +544,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   /* --------------------------------- Değer --------------------------------- */
 
   const showPortal = session !== null && !showHome;
+  const poolSpendableSol = vaultSol === null ? 0 : getSpendableSol(vaultSol);
 
   const value = useMemo<AppState>(
     () => ({
@@ -476,6 +559,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       vaultSol,
+      poolSpendableSol,
       vaultConfigured: VAULT_PUBKEY !== null,
       balanceError,
       refreshVaultBalance,
@@ -490,6 +574,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       addLiveDonation,
       recordApprovedPayment,
       recordRejectedAudit,
+      beginPaymentFlow,
+      endPaymentFlow,
     }),
     [
       session,
@@ -503,6 +589,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       vaultSol,
+      poolSpendableSol,
       balanceError,
       refreshVaultBalance,
       supplierBalances,
@@ -512,6 +599,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       addLiveDonation,
       recordApprovedPayment,
       recordRejectedAudit,
+      beginPaymentFlow,
+      endPaymentFlow,
     ],
   );
 

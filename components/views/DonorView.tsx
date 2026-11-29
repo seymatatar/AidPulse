@@ -21,16 +21,20 @@ import {
   Wallet,
 } from "lucide-react";
 import { useAppState } from "@/components/AppStateProvider";
+import { useLanguage } from "@/components/LanguageProvider";
+import { formatLotDonorLabel } from "@/lib/allocation";
 import {
-  CATEGORY_META,
   QUICK_AMOUNTS,
   SOL_TRY_RATE,
   VAULT_PUBKEY,
   explorerTxUrl,
+  getCategoryLabel,
+  CATEGORY_META,
 } from "@/lib/constants";
 import { formatSol, formatTry, shortAddress } from "@/lib/format";
 import type { AllocationReason } from "@/types";
 
+type TFn = (en: string, tr: string) => string;
 type TxPhase = "idle" | "awaiting_wallet" | "confirming";
 type DonorTab = "donate" | "announcements";
 
@@ -43,27 +47,40 @@ interface LastTx {
 /*  Yaşlandırma kuralı etiketleri (bildirim kartları için)                    */
 /* -------------------------------------------------------------------------- */
 
-const RULE_BADGES: Record<
-  AllocationReason,
-  { label: string; description: string; className: string }
-> = {
-  aging_priority: {
-    label: "Yaşlandırma Önceliği",
-    description: "Havuzda en uzun süredir bekleyen bağış önce kullanıldı.",
-    className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
-  },
-  dust_sweep: {
-    label: "Kırıntı Süpürme",
-    description:
-      "Küçük bakiye önce tüketildi; böylece havuzda kırıntı kalmaz.",
-    className: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300",
-  },
-  balance_priority: {
-    label: "Havuz Sırası",
-    description: "Havuz sırasına ve bakiye önceliğine göre kullanıldı.",
-    className: "border-violet-500/40 bg-violet-500/10 text-violet-300",
-  },
-};
+interface RuleBadge {
+  label: string;
+  description: string;
+  className: string;
+}
+
+function getRuleBadges(t: TFn): Record<AllocationReason, RuleBadge> {
+  return {
+    aging_priority: {
+      label: t("Aging Priority", "Yaşlandırma Önceliği"),
+      description: t(
+        "The donation that has waited longest in the pool was used first.",
+        "Havuzda en uzun süredir bekleyen bağış önce kullanıldı.",
+      ),
+      className: "border-amber-500/40 bg-amber-500/10 text-amber-300",
+    },
+    dust_sweep: {
+      label: t("Dust Sweep", "Kırıntı Süpürme"),
+      description: t(
+        "The small balance was used first so that no dust is left in the pool.",
+        "Küçük bakiye önce tüketildi; böylece havuzda kırıntı kalmaz.",
+      ),
+      className: "border-cyan-500/40 bg-cyan-500/10 text-cyan-300",
+    },
+    balance_priority: {
+      label: t("Pool Order", "Havuz Sırası"),
+      description: t(
+        "Used according to pool order and balance priority.",
+        "Havuz sırasına ve bakiye önceliğine göre kullanıldı.",
+      ),
+      className: "border-violet-500/40 bg-violet-500/10 text-violet-300",
+    },
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /*  Okunmamış bildirim takibi (cüzdan başına, localStorage)                   */
@@ -122,7 +139,7 @@ function parseSeen(raw: string): Set<string> {
 /*  Hata metinleri                                                            */
 /* -------------------------------------------------------------------------- */
 
-function toTurkishError(err: unknown): string {
+function toFriendlyError(err: unknown, t: TFn): string {
   const message = err instanceof Error ? err.message : String(err);
   const lower = message.toLowerCase();
   if (
@@ -130,15 +147,24 @@ function toTurkishError(err: unknown): string {
     lower.includes("denied") ||
     lower.includes("cancel")
   ) {
-    return "İşlem cüzdanda reddedildi.";
+    return t(
+      "The transaction was rejected in the wallet.",
+      "İşlem cüzdanda reddedildi.",
+    );
   }
   if (lower.includes("insufficient") || lower.includes("0x1")) {
-    return "Yetersiz bakiye. Devnet SOL almak için faucet.solana.com adresini kullanabilirsiniz.";
+    return t(
+      "Insufficient balance. You can use faucet.solana.com to get Devnet SOL.",
+      "Yetersiz bakiye. Devnet SOL almak için faucet.solana.com adresini kullanabilirsiniz.",
+    );
   }
   if (lower.includes("blockhash") || lower.includes("expired")) {
-    return "İşlem süresi doldu. Lütfen tekrar deneyin.";
+    return t(
+      "The transaction expired. Please try again.",
+      "İşlem süresi doldu. Lütfen tekrar deneyin.",
+    );
   }
-  return `İşlem başarısız: ${message}`;
+  return t(`Transaction failed: ${message}`, `İşlem başarısız: ${message}`);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -156,6 +182,10 @@ export default function DonorView() {
     addLiveDonation,
     refreshVaultBalance,
   } = useAppState();
+  const { lang, t } = useLanguage();
+
+  const locale = lang === "en" ? "en-US" : "tr-TR";
+  const ruleBadges = getRuleBadges(t);
 
   const [tab, setTab] = useState<DonorTab>("donate");
   const [amountStr, setAmountStr] = useState("0.1");
@@ -212,33 +242,51 @@ export default function DonorView() {
 
     const amountSol = Number(amountStr.replace(",", "."));
     if (!Number.isFinite(amountSol) || amountSol <= 0) {
-      setError("Lütfen geçerli bir SOL tutarı girin.");
+      setError(
+        t("Please enter a valid SOL amount.", "Lütfen geçerli bir SOL tutarı girin."),
+      );
       return;
     }
     if (amountSol > 1000) {
-      setError("Tek seferde en fazla 1000 SOL bağışlanabilir.");
+      setError(
+        t(
+          "You can donate at most 1000 SOL at a time.",
+          "Tek seferde en fazla 1000 SOL bağışlanabilir.",
+        ),
+      );
       return;
     }
     if (!VAULT_PUBKEY) {
       setError(
-        "Kasa adresi tanımlı değil. .env.local içinde NEXT_PUBLIC_VAULT_PUBLIC_KEY değerini ayarlayın.",
+        t(
+          "The vault address is not set. Set NEXT_PUBLIC_VAULT_PUBLIC_KEY in .env.local.",
+          "Kasa adresi tanımlı değil. .env.local içinde NEXT_PUBLIC_VAULT_PUBLIC_KEY değerini ayarlayın.",
+        ),
       );
       return;
     }
     if (!publicKey) {
-      setError("Cüzdan bağlı değil. Sağ üstten Phantom cüzdanınızı bağlayın.");
+      setError(
+        t(
+          "Wallet is not connected. Connect your Phantom wallet from the top right.",
+          "Cüzdan bağlı değil. Sağ üstten Phantom cüzdanınızı bağlayın.",
+        ),
+      );
       return;
     }
     if (walletMismatch) {
       setError(
-        "Bağlı cüzdan, giriş yaptığınız cüzdanla aynı değil. Doğru cüzdana geçin veya yeniden giriş yapın.",
+        t(
+          "The connected wallet is not the same as the wallet you logged in with. Switch to the correct wallet or log in again.",
+          "Bağlı cüzdan, giriş yaptığınız cüzdanla aynı değil. Doğru cüzdana geçin veya yeniden giriş yapın.",
+        ),
       );
       return;
     }
 
     const lamports = Math.round(amountSol * LAMPORTS_PER_SOL);
     if (lamports < 1) {
-      setError("Tutar çok küçük.");
+      setError(t("The amount is too small.", "Tutar çok küçük."));
       return;
     }
 
@@ -269,7 +317,9 @@ export default function DonorView() {
         "confirmed",
       );
       if (confirmation.value.err) {
-        throw new Error("İşlem zincirde başarısız oldu.");
+        throw new Error(
+          t("The transaction failed on-chain.", "İşlem zincirde başarısız oldu."),
+        );
       }
 
       await refreshVaultBalance();
@@ -280,7 +330,7 @@ export default function DonorView() {
       });
       setLastTx({ signature, amountSol });
     } catch (err) {
-      setError(toTurkishError(err));
+      setError(toFriendlyError(err, t));
     } finally {
       setPhase("idle");
     }
@@ -288,33 +338,43 @@ export default function DonorView() {
 
   const buttonLabel =
     phase === "awaiting_wallet"
-      ? "Cüzdan onayı bekleniyor…"
+      ? t("Waiting for wallet approval…", "Cüzdan onayı bekleniyor…")
       : phase === "confirming"
-        ? "Zincirde onaylanıyor…"
-        : "Solana Devnet ile Havuza Bağış Yap";
+        ? t("Confirming on-chain…", "Zincirde onaylanıyor…")
+        : t(
+            "Donate to the Pool with Solana Devnet",
+            "Solana Devnet ile Havuza Bağış Yap",
+          );
 
   const tabBase =
     "relative flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors sm:flex-none";
   const tabActive = "bg-emerald-500 text-zinc-950";
   const tabIdle = "text-zinc-300 hover:bg-zinc-800";
 
+  const summaryItems: Array<[string, number]> = [
+    [t("Total", "Toplam"), myInitial],
+    [t("Used", "Kullanılan"), myUsed],
+    [t("Remaining", "Kalan"), myRemaining],
+  ];
+
   return (
     <div className="space-y-6">
       <section>
         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-          Bağışçı Portalı
+          {t("Donor Portal", "Bağışçı Portalı")}
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-zinc-400 sm:text-base">
-          Bağışlar tek dinamik havuzda toplanır. Paranız tedarikçilere
-          ödendiğinde hangi bağışınızdan ne kadarının, hangi kuralla
-          kullanıldığını Duyurular sekmesinde görürsünüz.
+          {t(
+            "Donations are collected in a single dynamic pool. When your money is paid to suppliers, you can see in the Announcements tab how much of which donation was used and by which rule.",
+            "Bağışlar tek dinamik havuzda toplanır. Paranız tedarikçilere ödendiğinde hangi bağışınızdan ne kadarının, hangi kuralla kullanıldığını Duyurular sekmesinde görürsünüz.",
+          )}
         </p>
       </section>
 
       {/* Sekmeler */}
       <div
         role="tablist"
-        aria-label="Bağışçı portalı sekmeleri"
+        aria-label={t("Donor portal tabs", "Bağışçı portalı sekmeleri")}
         className="flex gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-1.5 sm:inline-flex"
       >
         <button
@@ -327,7 +387,7 @@ export default function DonorView() {
           className={`${tabBase} ${tab === "donate" ? tabActive : tabIdle}`}
         >
           <Send className="h-4 w-4" />
-          Havuza Bağış Yap
+          {t("Donate to the Pool", "Havuza Bağış Yap")}
         </button>
         <button
           type="button"
@@ -339,10 +399,16 @@ export default function DonorView() {
           className={`${tabBase} ${tab === "announcements" ? tabActive : tabIdle}`}
         >
           <BellRing className="h-4 w-4" />
-          Duyurular &amp; Harcama Bildirimlerim
+          {t(
+            "Announcements & My Spending Notifications",
+            "Duyurular & Harcama Bildirimlerim",
+          )}
           {unreadCount > 0 && (
             <span
-              aria-label={`${unreadCount} okunmamış bildirim`}
+              aria-label={t(
+                `${unreadCount} unread notifications`,
+                `${unreadCount} okunmamış bildirim`,
+              )}
               className="ml-1 inline-flex min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white tabular-nums"
             >
               {unreadCount > 99 ? "99+" : unreadCount}
@@ -361,19 +427,26 @@ export default function DonorView() {
         >
           <section className="space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
             <h2 className="text-lg font-semibold">
-              Tek Dinamik AidPulse Havuzuna Bağış Yap
+              {t(
+                "Donate to the Single Dynamic AidPulse Pool",
+                "Tek Dinamik AidPulse Havuzuna Bağış Yap",
+              )}
             </h2>
 
             <div className="flex items-start gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-100">
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <p>
-                Fonlar kategoriye kilitlenmez; Yaşlandırma Algoritması ile
-                doğrulanmış saha ihtiyaçlarına adil ve kırıntısız aktarılır.
+                {t(
+                  "Funds are not locked to a category; they are transferred fairly and without dust to verified field needs by the Aging Algorithm.",
+                  "Fonlar kategoriye kilitlenmez; Yaşlandırma Algoritması ile doğrulanmış saha ihtiyaçlarına adil ve kırıntısız aktarılır.",
+                )}
               </p>
             </div>
 
             <div>
-              <h3 className="text-sm font-semibold">Tutar (SOL)</h3>
+              <h3 className="text-sm font-semibold">
+                {t("Amount (SOL)", "Tutar (SOL)")}
+              </h3>
               <div className="mt-3 flex flex-wrap gap-2">
                 {QUICK_AMOUNTS.map((value) => (
                   <button
@@ -398,7 +471,7 @@ export default function DonorView() {
                   value={amountStr}
                   disabled={busy}
                   onChange={(event) => setAmountStr(event.target.value)}
-                  aria-label="Bağış tutarı (SOL)"
+                  aria-label={t("Donation amount (SOL)", "Bağış tutarı (SOL)")}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-lg font-semibold tabular-nums outline-hidden focus:border-emerald-500 disabled:opacity-60"
                 />
                 <span className="whitespace-nowrap text-sm text-zinc-400">
@@ -414,7 +487,12 @@ export default function DonorView() {
             {!connectedWallet && (
               <div className="flex items-start gap-3 rounded-lg border border-zinc-700 bg-zinc-950/60 p-3 text-sm text-zinc-300">
                 <Wallet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                <p>Bağış için sağ üstten Phantom cüzdanınızı yeniden bağlayın.</p>
+                <p>
+                  {t(
+                    "To donate, reconnect your Phantom wallet from the top right.",
+                    "Bağış için sağ üstten Phantom cüzdanınızı yeniden bağlayın.",
+                  )}
+                </p>
               </div>
             )}
 
@@ -422,8 +500,10 @@ export default function DonorView() {
               <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>
-                  Bağlı cüzdan ({shortAddress(connectedWallet ?? "")}) giriş
-                  yaptığınız cüzdandan ({shortAddress(myWallet ?? "")}) farklı.
+                  {t(
+                    `The connected wallet (${shortAddress(connectedWallet ?? "")}) is different from the wallet you logged in with (${shortAddress(myWallet ?? "")}).`,
+                    `Bağlı cüzdan (${shortAddress(connectedWallet ?? "")}) giriş yaptığınız cüzdandan (${shortAddress(myWallet ?? "")}) farklı.`,
+                  )}
                 </p>
               </div>
             )}
@@ -432,7 +512,7 @@ export default function DonorView() {
               <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <p>
-                  Kasa adresi tanımlı değil (
+                  {t("The vault address is not set (", "Kasa adresi tanımlı değil (")}
                   <code className="font-mono">NEXT_PUBLIC_VAULT_PUBLIC_KEY</code>
                   ).
                 </p>
@@ -467,7 +547,10 @@ export default function DonorView() {
               <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm text-emerald-100">
                 <p className="flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="h-4 w-4" />
-                  Bağışınız zincirde onaylandı ve havuza lot olarak eklendi!
+                  {t(
+                    "Your donation was confirmed on-chain and added to the pool as a lot!",
+                    "Bağışınız zincirde onaylandı ve havuza lot olarak eklendi!",
+                  )}
                 </p>
                 <p className="mt-1 text-emerald-200/90">
                   {formatSol(lastTx.amountSol)} SOL
@@ -480,7 +563,7 @@ export default function DonorView() {
                 >
                   {shortAddress(lastTx.signature, 8)}
                   <ExternalLink className="h-3 w-3 shrink-0" />
-                  Solana Explorer&apos;da görüntüle
+                  {t("View on Solana Explorer", "Solana Explorer'da görüntüle")}
                 </a>
               </div>
             )}
@@ -488,27 +571,27 @@ export default function DonorView() {
 
           {/* Benim payım */}
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
-            <h2 className="text-lg font-semibold">Havuzdaki Bağışlarım</h2>
+            <h2 className="text-lg font-semibold">
+              {t("My Donations in the Pool", "Havuzdaki Bağışlarım")}
+            </h2>
             <div className="mt-4 grid grid-cols-3 gap-3 text-center">
-              {[
-                ["Toplam", myInitial],
-                ["Kullanılan", myUsed],
-                ["Kalan", myRemaining],
-              ].map(([label, value]) => (
+              {summaryItems.map(([label, value]) => (
                 <div
-                  key={label as string}
+                  key={label}
                   className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3"
                 >
-                  <p className="text-xs text-zinc-500">{label as string}</p>
+                  <p className="text-xs text-zinc-500">{label}</p>
                   <p className="mt-1 text-lg font-bold tabular-nums">
-                    {formatSol(value as number)}
+                    {formatSol(value)}
                   </p>
                   <p className="text-[10px] text-zinc-500">SOL</p>
                 </div>
               ))}
             </div>
 
-            <h3 className="mb-2 mt-6 text-sm font-semibold">Havuz lotları</h3>
+            <h3 className="mb-2 mt-6 text-sm font-semibold">
+              {t("Pool lots", "Havuz lotları")}
+            </h3>
             <ul className="space-y-2">
               {lots.map((lot) => {
                 const mine = lot.donorWallet === myWallet;
@@ -525,10 +608,10 @@ export default function DonorView() {
                   >
                     <div className="flex items-center justify-between gap-2 text-sm">
                       <span className="truncate font-medium">
-                        {lot.donorLabel}
+                        {formatLotDonorLabel(lot.donorLabel, lang)}
                         {mine && (
                           <span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
-                            Siz
+                            {t("You", "Siz")}
                           </span>
                         )}
                       </span>
@@ -560,23 +643,31 @@ export default function DonorView() {
         >
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <BellRing className="h-5 w-5 text-emerald-400" />
-            Duyurular &amp; Harcama Bildirimlerim ({myNotifications.length})
+            {t(
+              "Announcements & My Spending Notifications",
+              "Duyurular & Harcama Bildirimlerim",
+            )}{" "}
+            ({myNotifications.length})
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Bağışınız bir tedarikçi ödemesinde kullanıldığında burada anında
-            görünür (diğer pencerelerdeki ödemeler dahil).
+            {t(
+              "When your donation is used in a supplier payment, it appears here instantly (including payments from other windows).",
+              "Bağışınız bir tedarikçi ödemesinde kullanıldığında burada anında görünür (diğer pencerelerdeki ödemeler dahil).",
+            )}
           </p>
 
           {myNotifications.length === 0 ? (
             <p className="mt-4 rounded-lg border border-dashed border-zinc-700 p-6 text-center text-sm text-zinc-500">
-              Henüz bağışınızdan bir ödeme yapılmadı. Bir bağış yapın ve
-              Yardımsever penceresinden bir fiş onaylatın.
+              {t(
+                "No payment has been made from your donation yet. Make a donation and get a receipt approved from the Helper window.",
+                "Henüz bağışınızdan bir ödeme yapılmadı. Bir bağış yapın ve Yardımsever penceresinden bir fiş onaylatın.",
+              )}
             </p>
           ) : (
             <ul className="mt-4 space-y-4">
               {myNotifications.map((item) => {
                 const meta = CATEGORY_META[item.category];
-                const rule = RULE_BADGES[item.allocationReason];
+                const rule = ruleBadges[item.allocationReason];
                 return (
                   <li
                     key={item.id}
@@ -584,7 +675,9 @@ export default function DonorView() {
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-500/20 px-4 py-3">
                       <div>
-                        <p className="text-xs text-zinc-400">Harcama bildirimi</p>
+                        <p className="text-xs text-zinc-400">
+                          {t("Spending notification", "Harcama bildirimi")}
+                        </p>
                         <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-300">
                           {formatSol(item.amountSol)} SOL
                           <span className="ml-2 text-sm font-medium text-zinc-300">
@@ -593,7 +686,7 @@ export default function DonorView() {
                         </p>
                       </div>
                       <span className="text-xs text-zinc-400">
-                        {new Date(item.createdAt).toLocaleString("tr-TR")}
+                        {new Date(item.createdAt).toLocaleString(locale)}
                       </span>
                     </div>
 
@@ -601,9 +694,18 @@ export default function DonorView() {
                       <p className="flex flex-wrap items-center gap-2 text-sm text-zinc-100">
                         <Store className="h-4 w-4 shrink-0 text-emerald-400" />
                         <span>
-                          Bağışınızın bu kısmı{" "}
-                          <strong>{item.supplierName}</strong> tedarikçisine
-                          ödeme olarak kullanıldı.
+                          {lang === "en" ? (
+                            <>
+                              This part of your donation was used as a payment to
+                              supplier <strong>{item.supplierName}</strong>.
+                            </>
+                          ) : (
+                            <>
+                              Bağışınızın bu kısmı{" "}
+                              <strong>{item.supplierName}</strong> tedarikçisine
+                              ödeme olarak kullanıldı.
+                            </>
+                          )}
                         </span>
                       </p>
 
@@ -611,7 +713,7 @@ export default function DonorView() {
                         <span
                           className={`rounded-full px-2.5 py-1 font-semibold ${meta.bgClass} ${meta.textClass}`}
                         >
-                          {meta.label}
+                          {getCategoryLabel(item.category, lang)}
                         </span>
                         <span
                           className={`rounded-full border px-2.5 py-1 font-semibold ${rule.className}`}
@@ -624,7 +726,7 @@ export default function DonorView() {
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300">
                         <span className="flex items-center gap-1.5">
                           <ReceiptText className="h-3.5 w-3.5 text-zinc-500" />
-                          Fiş özeti: {item.receiptMerchant}
+                          {t("Receipt summary:", "Fiş özeti:")} {item.receiptMerchant}
                         </span>
                         <span className="font-mono text-[11px] text-zinc-500">
                           #{item.receiptHash.slice(0, 12)}…
@@ -637,7 +739,10 @@ export default function DonorView() {
                         >
                           {shortAddress(item.txSignature, 8)}
                           <ExternalLink className="h-3 w-3" />
-                          Solana Explorer&apos;da doğrula
+                          {t(
+                            "Verify on Solana Explorer",
+                            "Solana Explorer'da doğrula",
+                          )}
                         </a>
                       </div>
                     </div>
@@ -649,8 +754,10 @@ export default function DonorView() {
 
           <p className="mt-6 flex items-start gap-2 border-t border-zinc-800 pt-4 text-xs text-zinc-500">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            Ağ yoğunluğunu önlemek için bağışçılara ağır fiş görseli yerine
-            hafif metin bildirimi ve zincir doğrulama linki iletilir.
+            {t(
+              "To avoid network congestion, donors receive a lightweight text notification and an on-chain verification link instead of a heavy receipt image.",
+              "Ağ yoğunluğunu önlemek için bağışçılara ağır fiş görseli yerine hafif metin bildirimi ve zincir doğrulama linki iletilir.",
+            )}
           </p>
         </section>
       )}

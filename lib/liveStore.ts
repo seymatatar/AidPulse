@@ -13,10 +13,10 @@ import type {
   UserSession,
 } from "@/types";
 
-export const STORAGE_KEY = "aidpulse-live-v4";
-export const SESSION_KEY = "aidpulse-session-v1";
+export const STORAGE_KEY = "aidpulse-live-v8";
+export const SESSION_KEY = "aidpulse-session-v5";
 export const CHANNEL_NAME = "aidpulse-live-sync";
-const STATE_VERSION = 4;
+const STATE_VERSION = 8;
 
 /* -------------------------------------------------------------------------- */
 /*  Paylaşılan durum                                                          */
@@ -31,6 +31,11 @@ export interface SharedState {
   stats: AuditStats;
   /** Demo: en son canlı bağış yapan cüzdan (dağıtımda öncelik alır) */
   focusDonorWallet: string | null;
+  /**
+   * Bir ödeme akışı sürerken (ms epoch) lot/havuz eşitlemesi durdurulur;
+   * zincirdeki düşüş ile lot düşüşünün çift sayılmasını önler. 0 = kilit yok.
+   */
+  paymentLockUntil: number;
 }
 
 export type LiveSignal =
@@ -55,6 +60,7 @@ const EMPTY_STATE: SharedState = {
   payments: [],
   stats: { deliveries: 0, blocked: 0, blockedTry: 0, paidSol: 0 },
   focusDonorWallet: null,
+  paymentLockUntil: 0,
 };
 
 let cache: SharedState | null = null;
@@ -137,6 +143,7 @@ function createSeedState(nowMs: number): SharedState {
     payments: [],
     stats: { deliveries: 0, blocked: 0, blockedTry: 0, paidSol: 0 },
     focusDonorWallet: null,
+    paymentLockUntil: 0,
   };
 }
 
@@ -153,6 +160,7 @@ function isSharedState(value: unknown): value is SharedState {
     Array.isArray(record.suppliers) &&
     Array.isArray(record.notifications) &&
     Array.isArray(record.payments) &&
+    typeof record.paymentLockUntil === "number" &&
     typeof record.stats === "object" &&
     record.stats !== null
   );
@@ -262,7 +270,10 @@ export function subscribeSignals(
   };
 }
 
-/** En güncel durumu okuyup değiştirir, kaydeder ve tüm pencerelere yayınlar */
+/**
+ * En güncel durumu okuyup değiştirir, kaydeder ve tüm pencerelere yayınlar.
+ * Mutator aynı state nesnesini döndürür ve sinyal vermezse hiçbir şey yazılmaz/yayınlanmaz.
+ */
 export function mutateShared(
   mutator: (state: SharedState) => MutationResult,
 ): void {
@@ -273,6 +284,8 @@ export function mutateShared(
 
   const current = cache ?? EMPTY_STATE;
   const { state: next, signal } = mutator(current);
+
+  if (next === current && !signal) return;
 
   cache = next;
   cacheRaw = writeStorage(next);

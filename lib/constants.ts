@@ -1,6 +1,7 @@
 // lib/constants.ts
 import { PublicKey } from "@solana/web3.js";
 import type { AllocationReason, PoolCategory } from "@/types";
+import type { Lang } from "@/components/LanguageProvider";
 
 /* -------------------------------------------------------------------------- */
 /*  Ağ ve kasa ayarları (yalnızca NEXT_PUBLIC_* değişkenleri)                 */
@@ -39,7 +40,10 @@ export function explorerAddressUrl(address: string): string {
 
 export interface CategoryMeta {
   id: PoolCategory;
+  /** Türkçe etiket (mevcut alan, değişmedi) */
   label: string;
+  /** İngilizce etiket */
+  labelEn: string;
   /** SVG halka rengi */
   hex: string;
   textClass: string;
@@ -58,6 +62,7 @@ export const CATEGORY_META: Record<PoolCategory, CategoryMeta> = {
   water_food: {
     id: "water_food",
     label: "Su & Gıda",
+    labelEn: "Water & Food",
     hex: "#22d3ee",
     textClass: "text-cyan-400",
     bgClass: "bg-cyan-500/10",
@@ -66,6 +71,7 @@ export const CATEGORY_META: Record<PoolCategory, CategoryMeta> = {
   shelter: {
     id: "shelter",
     label: "Barınma",
+    labelEn: "Shelter",
     hex: "#fbbf24",
     textClass: "text-amber-400",
     bgClass: "bg-amber-500/10",
@@ -74,6 +80,7 @@ export const CATEGORY_META: Record<PoolCategory, CategoryMeta> = {
   clothing: {
     id: "clothing",
     label: "Giyim",
+    labelEn: "Clothing",
     hex: "#a78bfa",
     textClass: "text-violet-400",
     bgClass: "bg-violet-500/10",
@@ -82,12 +89,19 @@ export const CATEGORY_META: Record<PoolCategory, CategoryMeta> = {
   medical: {
     id: "medical",
     label: "Tıbbi Malzeme",
+    labelEn: "Medical Supplies",
     hex: "#fb7185",
     textClass: "text-rose-400",
     bgClass: "bg-rose-500/10",
     borderClass: "border-rose-500/50",
   },
 };
+
+/** Aktif dile göre kategori etiketi döndürür. */
+export function getCategoryLabel(category: PoolCategory, lang: Lang): string {
+  const meta = CATEGORY_META[category];
+  return lang === "en" ? meta.labelEn : meta.label;
+}
 
 /** Tedarikçi kaydında seçilebilen sektörler */
 export const SUPPLIER_SECTORS: PoolCategory[] = [...CATEGORY_ORDER];
@@ -104,6 +118,22 @@ export const ALLOCATION_REASON_LABELS: Record<AllocationReason, string> = {
   dust_sweep: "Kırıntı süpürme (küçük bakiye önce kullanıldı)",
   balance_priority: "Bakiye önceliği",
 };
+
+export const ALLOCATION_REASON_LABELS_EN: Record<AllocationReason, string> = {
+  aging_priority: "Aging priority (longest-waiting donation first)",
+  dust_sweep: "Dust sweep (smallest balance used first)",
+  balance_priority: "Balance priority",
+};
+
+/** Aktif dile göre dağıtım nedeni etiketi döndürür. */
+export function getAllocationReasonLabel(
+  reason: AllocationReason,
+  lang: Lang,
+): string {
+  return lang === "en"
+    ? ALLOCATION_REASON_LABELS_EN[reason]
+    : ALLOCATION_REASON_LABELS[reason];
+}
 
 /* -------------------------------------------------------------------------- */
 /*  Demo giriş verileri                                                       */

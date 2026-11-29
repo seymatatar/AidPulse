@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import createGlobe from "cobe";
+import { useLanguage } from "@/components/LanguageProvider";
 
 /* -------------------------------------------------------------------------- */
 /*  Tipler                                                                    */
@@ -145,6 +146,7 @@ export default function AidGlobe({
   selectedHubId,
   className = "",
 }: AidGlobeProps) {
+  const { t } = useLanguage();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pulseRef = useRef<HTMLDivElement>(null);
@@ -298,13 +300,19 @@ export default function AidGlobe({
       <div className="pointer-events-none absolute left-3 top-3 z-20 flex flex-col items-start gap-1.5">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-300">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
-          2023 Deprem Bölgesi
+          {t("2023 Earthquake Zone", "2023 Deprem Bölgesi")}
         </span>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
           {selectedHub
-            ? `Seçili Hub: ${selectedHub.label}`
-            : `${hubs.length} Doğrulanmış Saha Hub'ı`}
+            ? t(
+                `Selected Hub: ${selectedHub.label}`,
+                `Seçili Hub: ${selectedHub.label}`,
+              )
+            : t(
+                `${hubs.length} Verified Field Hubs`,
+                `${hubs.length} Doğrulanmış Saha Hub'ı`,
+              )}
         </span>
       </div>
 
@@ -317,7 +325,10 @@ export default function AidGlobe({
           <canvas
             ref={canvasRef}
             role="img"
-            aria-label="Türkiye odaklı 3D Dünya: deprem bölgesindeki doğrulanmış saha Hub noktaları"
+            aria-label={t(
+              "3D Globe focused on Turkey: verified field Hub points in the earthquake zone",
+              "Türkiye odaklı 3D Dünya: deprem bölgesindeki doğrulanmış saha Hub noktaları",
+            )}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={endDrag}
@@ -352,7 +363,10 @@ export default function AidGlobe({
       </div>
 
       <p className="pointer-events-none mt-4 text-center text-[11px] text-zinc-500">
-        Sürükleyerek döndürün · Parlayan noktalar doğrulanmış AFAD/STK Hub&apos;larıdır
+        {t(
+          "Drag to rotate · Glowing points are verified AFAD/NGO Hubs",
+          "Sürükleyerek döndürün · Parlayan noktalar doğrulanmış AFAD/STK Hub'larıdır",
+        )}
       </p>
     </div>
   );

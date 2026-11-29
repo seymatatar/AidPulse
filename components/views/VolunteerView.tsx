@@ -25,10 +25,14 @@ import {
   XCircle,
 } from "lucide-react";
 import ImagePicker from "@/components/ImagePicker";
+import SupplierQrScanner from "@/components/SupplierQrScanner";
 import { useAppState } from "@/components/AppStateProvider";
-import { ALLOCATION_REASON_LABELS, CATEGORY_META } from "@/lib/constants";
+import { useLanguage } from "@/components/LanguageProvider";
+import { formatLotDonorLabel } from "@/lib/allocation";
+import { getAllocationReasonLabel, getCategoryLabel } from "@/lib/constants";
 import { formatSol, shortAddress } from "@/lib/format";
 import { prepareImage } from "@/lib/imageUtils";
+import { parseSolanaPayUri } from "@/lib/solanaPay";
 import type { PaymentRecord } from "@/types";
 import type {
   ApiError,
@@ -44,6 +48,9 @@ import type {
 type StepStatus = "pending" | "active" | "done" | "skipped" | "failed";
 type SpeechState = "idle" | "loading" | "playing";
 type GpsSource = "device" | "fallback";
+type ResultTone = "ok" | "warn" | "bad";
+type TFn = (en: string, tr: string) => string;
+type Lang = "en" | "tr";
 
 interface PhotoEntry {
   id: string;
@@ -52,25 +59,42 @@ interface PhotoEntry {
 }
 
 const MAX_PHOTOS = 3;
-const FALLBACK_GPS_LABEL = "Hatay, Defne Hub (36.202°K, 36.157°D)";
+/** Sunucudaki en düşük ödeme tutarı (SOL): havuz bunun altındaysa denetim başlatılmaz */
+const MIN_PAYMENT_SOL = 0.01;
 const FROZEN_CLASS = "pointer-events-none opacity-50";
 
-const PIPELINE_TITLES: string[] = [
-  "Gemini Vision fişi okuyor",
-  "Firecrawl fiyat/kapsam denetliyor",
-  "Solana Devnet hazine ödemesi tetikleniyor",
-];
+const TONE_BOX: Record<ResultTone, string> = {
+  ok: "border-emerald-500/50 bg-emerald-500/10",
+  warn: "border-amber-500/50 bg-amber-500/10",
+  bad: "border-rose-500/50 bg-rose-500/10",
+};
 
-function money(value: number): string {
-  return value.toLocaleString("tr-TR", {
+const TONE_BADGE: Record<ResultTone, string> = {
+  ok: "bg-emerald-500 text-zinc-950",
+  warn: "bg-amber-500 text-zinc-950",
+  bad: "bg-rose-500 text-zinc-950",
+};
+
+function getFallbackGpsLabel(lang: Lang): string {
+  return lang === "en"
+    ? "Hatay, Defne Hub (36.202°N, 36.157°E)"
+    : "Hatay, Defne Hub (36.202°K, 36.157°D)";
+}
+
+function money(value: number, locale: string): string {
+  return value.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }
 
-function formatCoords(lat: number, lng: number): string {
-  const latLabel = `${Math.abs(lat).toFixed(3)}°${lat >= 0 ? "K" : "G"}`;
-  const lngLabel = `${Math.abs(lng).toFixed(3)}°${lng >= 0 ? "D" : "B"}`;
+function formatCoords(lat: number, lng: number, lang: Lang): string {
+  const latLabel = `${Math.abs(lat).toFixed(3)}°${
+    lat >= 0 ? (lang === "en" ? "N" : "K") : lang === "en" ? "S" : "G"
+  }`;
+  const lngLabel = `${Math.abs(lng).toFixed(3)}°${
+    lng >= 0 ? (lang === "en" ? "E" : "D") : lang === "en" ? "W" : "B"
+  }`;
   return `${latLabel}, ${lngLabel}`;
 }
 
@@ -149,6 +173,7 @@ function PhotoPicker({
   onAdd: (files: File[]) => void;
   onRemove: (id: string) => void;
 }) {
+  const { t } = useLanguage();
   const full = photos.length >= MAX_PHOTOS;
   return (
     <div>
@@ -161,14 +186,14 @@ function PhotoPicker({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={photo.url}
-              alt="Teslimat fotoğrafı"
+              alt={t("Delivery photo", "Teslimat fotoğrafı")}
               className="h-full w-full object-cover"
             />
             <button
               type="button"
               onClick={() => onRemove(photo.id)}
               disabled={disabled}
-              aria-label="Fotoğrafı kaldır"
+              aria-label={t("Remove photo", "Fotoğrafı kaldır")}
               className="absolute right-1 top-1 rounded-full bg-zinc-950/80 p-0.5 text-zinc-200 hover:bg-rose-500 disabled:opacity-50"
             >
               <X className="h-3.5 w-3.5" />
@@ -184,7 +209,7 @@ function PhotoPicker({
             }`}
           >
             <Camera className="h-5 w-5 text-emerald-400" />
-            Fotoğraf ekle
+            {t("Add photo", "Fotoğraf ekle")}
           </label>
         )}
         <input
@@ -203,7 +228,8 @@ function PhotoPicker({
         />
       </div>
       <p className="mt-2 text-xs text-zinc-500">
-        {photos.length}/{MAX_PHOTOS} fotoğraf (en az 1, en fazla 3)
+        {photos.length}/{MAX_PHOTOS}{" "}
+        {t("photos (min 1, max 3)", "fotoğraf (en az 1, en fazla 3)")}
       </p>
     </div>
   );
@@ -217,11 +243,36 @@ export default function VolunteerView() {
   const {
     session,
     suppliers,
+    vaultSol,
+    poolSpendableSol,
     recordApprovedPayment,
     recordRejectedAudit,
     refreshVaultBalance,
     refreshSupplierBalances,
+    beginPaymentFlow,
+    endPaymentFlow,
   } = useAppState();
+  const { lang, t } = useLanguage() as { lang: Lang; t: TFn };
+
+  const locale = lang === "en" ? "en-US" : "tr-TR";
+
+  const PIPELINE_TITLES: string[] = [
+    t("Gemini Vision is reading the receipt", "Gemini Vision fişi okuyor"),
+    t(
+      "Firecrawl is checking prices/scope",
+      "Firecrawl fiyat/kapsam denetliyor",
+    ),
+    t(
+      "Triggering the Solana Devnet pool payment",
+      "Solana Devnet havuz ödemesi tetikleniyor",
+    ),
+  ];
+
+  const TONE_LABEL: Record<ResultTone, string> = {
+    ok: t("APPROVED", "ONAY"),
+    warn: t("PAYMENT NOT COMPLETED", "ÖDEME TAMAMLANAMADI"),
+    bad: t("REJECTED", "RED"),
+  };
 
   // Tedarikçi seçimi
   const [selectedId, setSelectedId] = useState("");
@@ -229,6 +280,14 @@ export default function VolunteerView() {
   const [cityFilter, setCityFilter] = useState("");
   const [districtFilter, setDistrictFilter] = useState("");
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
+
+  // Kamera QR tarama
+  const [scanning, setScanning] = useState(false);
+  const [scannedWallet, setScannedWallet] = useState<string | null>(null);
+  const [scanMessage, setScanMessage] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Fiş denetimi
   const [running, setRunning] = useState(false);
@@ -260,8 +319,14 @@ export default function VolunteerView() {
 
   const stepTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioCacheRef = useRef<{ text: string; url: string } | null>(null);
+  const audioCacheRef = useRef<{ text: string; lang: Lang; url: string } | null>(
+    null,
+  );
   const photoUrlsRef = useRef<string[]>([]);
+
+  // Havuz (Devnet) bakiyesi okunduysa ve en düşük ödemeyi bile karşılamıyorsa süreç başlatılmaz
+  const poolInsufficient =
+    vaultSol !== null && poolSpendableSol < MIN_PAYMENT_SOL;
 
   const clearStepTimers = useCallback(() => {
     for (const timer of stepTimersRef.current) clearTimeout(timer);
@@ -288,24 +353,37 @@ export default function VolunteerView() {
       setSpeechHint(null);
       setSpeech("loading");
 
+      // Tarayıcı yedeğinde okunacak metin: İngilizce modda sunucu çevirisi gelirse onunla değişir
+      let spokenText = text;
+
       try {
         let url: string | null = null;
         const cached = audioCacheRef.current;
 
-        if (cached && cached.text === text) {
+        if (cached && cached.text === text && cached.lang === lang) {
           url = cached.url;
         } else {
           const response = await fetch("/api/tts", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text }),
+            body: JSON.stringify({ text, lang }),
           });
           const contentType = response.headers.get("content-type") ?? "";
           if (response.status === 200 && contentType.includes("audio")) {
             const blob = await response.blob();
             url = URL.createObjectURL(blob);
             if (cached) URL.revokeObjectURL(cached.url);
-            audioCacheRef.current = { text, url };
+            audioCacheRef.current = { text, lang, url };
+          } else {
+            const translatedHeader = response.headers.get("x-tts-text");
+            if (translatedHeader) {
+              try {
+                const decoded = decodeURIComponent(translatedHeader).trim();
+                if (decoded) spokenText = decoded;
+              } catch {
+                // Başlık çözülemezse orijinal metin kullanılır
+              }
+            }
           }
         }
 
@@ -320,7 +398,10 @@ export default function VolunteerView() {
           } catch {
             setSpeech("idle");
             setSpeechHint(
-              "Tarayıcı otomatik oynatmayı engelledi. “Sesli Dinle” düğmesine basın.",
+              t(
+                "The browser blocked autoplay. Press the “Listen” button.",
+                "Tarayıcı otomatik oynatmayı engelledi. “Sesli Dinle” düğmesine basın.",
+              ),
             );
           }
           return;
@@ -329,10 +410,10 @@ export default function VolunteerView() {
         // Ağ hatası: tarayıcı sesine düşülür
       }
 
-      // Yedek: tarayıcının kendi Türkçe konuşma sentezi
+      // Yedek: tarayıcının kendi konuşma sentezi (aktif dile göre)
       if ("speechSynthesis" in window) {
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "tr-TR";
+        const utterance = new SpeechSynthesisUtterance(spokenText);
+        utterance.lang = lang === "en" ? "en-US" : "tr-TR";
         utterance.onend = () => setSpeech("idle");
         utterance.onerror = () => setSpeech("idle");
         window.speechSynthesis.speak(utterance);
@@ -341,7 +422,7 @@ export default function VolunteerView() {
         setSpeech("idle");
       }
     },
-    [stopSpeech],
+    [stopSpeech, t, lang],
   );
 
   // Panelden çıkarken zamanlayıcıları, sesi ve fotoğraf URL'lerini temizle
@@ -390,12 +471,21 @@ export default function VolunteerView() {
   if (trimmedQuery.length > 0) {
     if (queryIsNumeric) {
       if (queryDigits.length < 10) {
-        vknHint = `10 haneli VKN girin (${queryDigits.length}/10)`;
+        vknHint = t(
+          `Enter a 10-digit VKN (${queryDigits.length}/10)`,
+          `10 haneli VKN girin (${queryDigits.length}/10)`,
+        );
       } else if (!suppliers.some((s) => s.vkn === queryDigits)) {
-        vknHint = "Bu VKN ile kayıtlı tedarikçi bulunamadı.";
+        vknHint = t(
+          "No supplier is registered with this VKN.",
+          "Bu VKN ile kayıtlı tedarikçi bulunamadı.",
+        );
       }
     } else {
-      vknHint = "Yapıştırılan kod kayıtlı bir tedarikçiyle eşleşmedi.";
+      vknHint = t(
+        "The pasted code did not match any registered supplier.",
+        "Yapıştırılan kod kayıtlı bir tedarikçiyle eşleşmedi.",
+      );
     }
   }
 
@@ -419,6 +509,7 @@ export default function VolunteerView() {
     // Uyuşmazlık sürerken tedarikçi/fiş değişikliğiyle yaptırım aşılamaz
     if (deliveryDisputed) return;
     setSelectedId(id);
+    setScannedWallet(null);
     resetResults();
   };
 
@@ -469,6 +560,60 @@ export default function VolunteerView() {
     setVknQuery(next.vkn);
   };
 
+  /** Kameradan okunan Solana Pay QR verisini doğrular ve tedarikçiyi seçer */
+  const handleScanned = (text: string) => {
+    setScanning(false);
+    if (deliveryDisputed) return;
+    const parsed = parseSolanaPayUri(text);
+    if (!parsed) {
+      setScanMessage({
+        ok: false,
+        text: t("This is not a Solana payment QR.", "Bu bir Solana ödeme QR'ı değil."),
+      });
+      return;
+    }
+    const found = suppliers.find((s) => s.walletAddress === parsed.recipient);
+    if (!found) {
+      setScanMessage({
+        ok: false,
+        text: t(
+          "This wallet does not belong to a registered supplier.",
+          "Bu cüzdan kayıtlı bir tedarikçiye ait değil.",
+        ),
+      });
+      return;
+    }
+    if (parsed.vkn === null) {
+      setScanMessage({
+        ok: false,
+        text: t("The QR has no VKN information.", "QR'da VKN bilgisi yok."),
+      });
+      return;
+    }
+    if (parsed.vkn !== found.vkn) {
+      setScanMessage({
+        ok: false,
+        text: t(
+          "The VKN in the QR does not match the registered supplier's VKN.",
+          "QR'daki VKN, kayıtlı tedarikçinin VKN'siyle uyuşmuyor.",
+        ),
+      });
+      return;
+    }
+    if (found.id !== selectedId) handleSelectSupplier(found.id);
+    setCityFilter("");
+    setDistrictFilter("");
+    setVknQuery(found.vkn);
+    setScannedWallet(found.walletAddress); // handleSelectSupplier'dan SONRA olmalı
+    setScanMessage({
+      ok: true,
+      text: t(
+        `${found.businessName} was verified via QR.`,
+        `${found.businessName} QR ile doğrulandı.`,
+      ),
+    });
+  };
+
   const handleReceiptChange = (file: File | null) => {
     if (deliveryDisputed) return;
     setReceiptFile(file);
@@ -479,15 +624,19 @@ export default function VolunteerView() {
     selectedSupplier !== null &&
     receiptFile !== null &&
     !running &&
-    !deliveryDisputed;
+    !deliveryDisputed &&
+    !poolInsufficient;
 
   /* --------------------------- Fiş denetimi (AI) -------------------------- */
 
   async function handleAudit() {
     if (!selectedSupplier || !receiptFile || running || deliveryDisputed) return;
+    if (poolInsufficient) return;
 
     resetResults();
     setRunning(true);
+    // Ödeme sürerken lot/havuz eşitlemesi durur (zincir düşüşü çift sayılmasın)
+    beginPaymentFlow();
     stepTimersRef.current = [
       setTimeout(() => setActiveStep(1), 3500),
       setTimeout(() => setActiveStep(2), 6500),
@@ -512,7 +661,12 @@ export default function VolunteerView() {
       try {
         data = (await response.json()) as AuditReceiptResponse | ApiError;
       } catch {
-        throw new Error(`Sunucu yanıtı okunamadı (HTTP ${response.status}).`);
+        throw new Error(
+          t(
+            `Server response could not be read (HTTP ${response.status}).`,
+            `Sunucu yanıtı okunamadı (HTTP ${response.status}).`,
+          ),
+        );
       }
       if (!data.ok) throw new Error(data.error);
 
@@ -522,7 +676,7 @@ export default function VolunteerView() {
         // Sayaç: engellenen şüpheli işlem (tüm pencerelere yayılır)
         recordRejectedAudit(data.blockedAmountTry);
       } else if (data.paymentStatus === "paid" && data.txSignature) {
-        // Yaşlandırmalı dağıtım + bağışçı bildirimleri + PAYMENT_RECEIVED (yan sekmelere anlık)
+        // Ortak havuzdaki lotlardan yaşlandırmalı dağıtım + bağışçı bildirimleri + PAYMENT_RECEIVED
         const payment = recordApprovedPayment({
           supplier: selectedSupplier,
           amountSol: data.paidAmountSol,
@@ -533,28 +687,65 @@ export default function VolunteerView() {
         setLastPayment(payment);
       }
 
-      // Canlı bakiyeleri hemen güncelle
-      void refreshVaultBalance();
-      void refreshSupplierBalances();
-
       // Kısa sesli bildirim
       void speak(data.voiceSummaryTr);
+
+      // Canlı bakiyeleri güncelle (kilit kalkmadan önce havuz bakiyesi tazelenir)
+      await refreshVaultBalance();
+      void refreshSupplierBalances();
     } catch (err) {
       setAuditError(
-        err instanceof Error ? err.message : "Denetim sırasında bir hata oluştu.",
+        err instanceof Error
+          ? err.message
+          : t(
+              "An error occurred during the audit.",
+              "Denetim sırasında bir hata oluştu.",
+            ),
       );
     } finally {
       clearStepTimers();
       setRunning(false);
+      endPaymentFlow();
     }
   }
 
   /* ------------------------- Teslimat kanıtı (Adım 4) --------------------- */
 
   const approved = auditResult?.decision === "APPROVED";
+  // Teslimat YALNIZCA tedarikçiye ödeme zincirde tamamlandıysa açılır
+  const paymentCompleted =
+    approved &&
+    auditResult !== null &&
+    auditResult.paymentStatus === "paid" &&
+    auditResult.txSignature !== null;
+  const paymentStalled = approved && auditResult !== null && !paymentCompleted;
+  const poolShort =
+    auditResult?.paymentError?.startsWith("Havuz bakiyesi yetersiz") ?? false;
+
+  const resultTone: ResultTone = !approved
+    ? "bad"
+    : paymentCompleted
+      ? "ok"
+      : "warn";
+
+  const deliveryLockMessage = !auditResult
+    ? t(
+        "First, the sales receipt must be APPROVED by the AI audit in step 3 and the payment to the supplier must be completed on-chain.",
+        "Önce 3. adımda satış fişi AI denetiminden ONAY almalı ve tedarikçiye ödeme zincirde tamamlanmalıdır.",
+      )
+    : !approved
+      ? t(
+          "The delivery step does not open because the receipt was rejected and no payment was made.",
+          "Fiş reddedildiği ve ödeme yapılmadığı için teslimat adımı açılmaz.",
+        )
+      : t(
+          "The delivery step does not open because the payment to the supplier was not completed. Resolve the payment issue first.",
+          "Tedarikçiye ödeme tamamlanmadığı için teslimat adımı açılmaz. Önce ödeme sorununu giderin.",
+        );
+
   const activePhotos = deliveryTab === "field" ? fieldPhotos : cargoPhotos;
   const canVerifyDelivery =
-    approved &&
+    paymentCompleted &&
     !deliveryRunning &&
     activePhotos.length > 0 &&
     (deliveryTab === "field" || trackingNumber.trim().length > 0);
@@ -602,7 +793,7 @@ export default function VolunteerView() {
   };
 
   const applyFallbackGps = () => {
-    setGpsLabel(FALLBACK_GPS_LABEL);
+    setGpsLabel(getFallbackGpsLabel(lang));
     setGpsSource("fallback");
     setGpsLoading(false);
   };
@@ -617,7 +808,7 @@ export default function VolunteerView() {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setGpsLabel(
-          formatCoords(position.coords.latitude, position.coords.longitude),
+          formatCoords(position.coords.latitude, position.coords.longitude, lang),
         );
         setGpsSource("device");
         setGpsLoading(false);
@@ -631,7 +822,7 @@ export default function VolunteerView() {
   };
 
   async function handleVerifyDelivery() {
-    if (!auditResult || !approved || deliveryRunning) return;
+    if (!auditResult || !paymentCompleted || deliveryRunning) return;
     if (activePhotos.length === 0) return;
     if (deliveryTab === "cargo" && trackingNumber.trim().length === 0) return;
 
@@ -671,7 +862,12 @@ export default function VolunteerView() {
       try {
         data = (await response.json()) as VerifyDeliveryResponse | ApiError;
       } catch {
-        throw new Error(`Sunucu yanıtı okunamadı (HTTP ${response.status}).`);
+        throw new Error(
+          t(
+            `Server response could not be read (HTTP ${response.status}).`,
+            `Sunucu yanıtı okunamadı (HTTP ${response.status}).`,
+          ),
+        );
       }
       if (!data.ok) throw new Error(data.error);
       setDeliveryResult(data);
@@ -691,7 +887,10 @@ export default function VolunteerView() {
       setDeliveryError(
         err instanceof Error
           ? err.message
-          : "Teslimat doğrulanırken bir hata oluştu.",
+          : t(
+              "An error occurred while verifying the delivery.",
+              "Teslimat doğrulanırken bir hata oluştu.",
+            ),
       );
     } finally {
       setDeliveryRunning(false);
@@ -716,52 +915,83 @@ export default function VolunteerView() {
   function getStepDetail(index: number): string {
     if (running) {
       return [
-        "Fiş kalemleri, VKN, toplam ve yasaklı ürünler çıkarılıyor",
-        "Piyasa fiyatı ve kapsam kontrol ediliyor",
-        "Kasadan tedarikçi cüzdanına transfer hazırlanıyor",
+        t(
+          "Extracting receipt items, VKN, total and prohibited products",
+          "Fiş kalemleri, VKN, toplam ve yasaklı ürünler çıkarılıyor",
+        ),
+        t(
+          "Checking market price and scope",
+          "Piyasa fiyatı ve kapsam kontrol ediliyor",
+        ),
+        t(
+          "Preparing the transfer from the shared pool to the supplier wallet",
+          "Ortak havuzdan tedarikçi cüzdanına transfer hazırlanıyor",
+        ),
       ][index];
     }
     if (!auditResult) return "";
-    if (index === 0) return `${auditResult.items.length} kalem okundu`;
+    if (index === 0) {
+      return t(
+        `${auditResult.items.length} items read`,
+        `${auditResult.items.length} kalem okundu`,
+      );
+    }
     if (index === 1) {
       return auditResult.marketCheck
-        ? "Piyasa referansı özete eklendi"
-        : "Atlandı (anahtar yok, zaman aşımı veya ret)";
+        ? t(
+            "Market reference added to the summary",
+            "Piyasa referansı özete eklendi",
+          )
+        : t(
+            "Skipped (no key, timeout or rejection)",
+            "Atlandı (anahtar yok, zaman aşımı veya ret)",
+          );
     }
-    if (auditResult.paymentStatus === "paid") return "Ödeme zincirde onaylandı";
-    if (auditResult.paymentStatus === "failed") return "Ödeme gönderilemedi";
+    if (auditResult.paymentStatus === "paid") {
+      return t("Payment confirmed on-chain", "Ödeme zincirde onaylandı");
+    }
+    if (auditResult.paymentStatus === "failed") {
+      return poolShort
+        ? t(
+            "Insufficient pool balance: payment could not be made",
+            "Havuz bakiyesi yetersiz: ödeme yapılamadı",
+          )
+        : t("Payment could not be sent", "Ödeme gönderilemedi");
+    }
     if (auditResult.decision === "REJECTED") {
-      return "Fiş reddedildi: 0 SOL transfer edildi";
+      return t(
+        "Receipt rejected: 0 SOL transferred",
+        "Fiş reddedildi: 0 SOL transfer edildi",
+      );
     }
-    return "Ödeme yapılmadı";
+    return t("No payment made", "Ödeme yapılmadı");
   }
 
   const showPipeline = running || auditResult !== null;
   const showTransferFlow =
-    approved &&
-    auditResult !== null &&
-    auditResult.paymentStatus === "paid" &&
-    auditResult.txSignature !== null;
+    paymentCompleted && auditResult !== null && auditResult.txSignature !== null;
 
   return (
     <div className="space-y-8">
       <section className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Saha Gönüllüsü Paneli
+            {t("Field Volunteer Panel", "Saha Gönüllüsü Paneli")}
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-zinc-400 sm:text-base">
-            Kasada fiş okutun, AI denetimine gönderin ve sahada teslimatı
-            kanıtlayın.
+            {t(
+              "Submit the sales receipt to the AI audit and, once the payment is completed, prove delivery in the field.",
+              "Satış fişini AI denetimine gönderin, ödeme tamamlanınca sahada teslimatı kanıtlayın.",
+            )}
           </p>
         </div>
         <span className="inline-flex flex-col items-end gap-0.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-sm font-semibold text-emerald-300">
           <span className="inline-flex items-center gap-1.5">
             <BadgeCheck className="h-4 w-4" />
-            STK Akreditasyon Rozeti
+            {t("NGO Accreditation Badge", "STK Akreditasyon Rozeti")}
           </span>
           <span className="font-mono text-[11px] font-normal text-emerald-200/80">
-            {session?.stkName ?? "Doğrulanmış Gönüllü"}
+            {session?.stkName ?? t("Verified Volunteer", "Doğrulanmış Gönüllü")}
             {session?.stkCode ? ` · ${session.stkCode}` : ""}
           </span>
         </span>
@@ -769,17 +999,20 @@ export default function VolunteerView() {
 
       {/* 1. Tedarikçi seçimi (uyuşmazlık sürerken değiştirilemez) */}
       <section
-        
         className={`rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 ${
           deliveryDisputed ? FROZEN_CLASS : ""
         }`}
       >
-        <h2 className="text-lg font-semibold">1. Tedarikçiyi seç</h2>
+        <h2 className="text-lg font-semibold">
+          {t("1. Select the supplier", "1. Tedarikçiyi seç")}
+        </h2>
 
         {suppliers.length === 0 ? (
           <p className="mt-4 rounded-xl border border-dashed border-zinc-700 bg-zinc-950/60 p-6 text-center text-sm text-zinc-400">
-            Henüz kayıtlı tedarikçi yok. Bir tedarikçi, giriş ekranından
-            &quot;Yeni İşletme Kaydı&quot; ile kayıt olduğunda burada görünür.
+            {t(
+              'No registered suppliers yet. A supplier appears here once they register with "New Business Registration" on the login screen.',
+              'Henüz kayıtlı tedarikçi yok. Bir tedarikçi, giriş ekranından "Yeni İşletme Kaydı" ile kayıt olduğunda burada görünür.',
+            )}
           </p>
         ) : (
           <div className="mt-4 space-y-3">
@@ -789,7 +1022,10 @@ export default function VolunteerView() {
                 htmlFor="vkn-search"
                 className="mb-1 block text-xs font-medium text-zinc-400"
               >
-                10 haneli VKN ile Ara / QR Yapıştır
+                {t(
+                  "Search by 10-digit VKN / Paste QR",
+                  "10 haneli VKN ile Ara / QR Yapıştır",
+                )}
               </label>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
@@ -801,7 +1037,10 @@ export default function VolunteerView() {
                   value={vknQuery}
                   disabled={running || deliveryDisputed}
                   onChange={(event) => handleVknQueryChange(event.target.value)}
-                  placeholder="Örn. 4829103756 veya aidpulse:pay:…"
+                  placeholder={t(
+                    "e.g. 4829103756 or aidpulse:pay:…",
+                    "Örn. 4829103756 veya aidpulse:pay:…",
+                  )}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2.5 pl-9 pr-3 font-mono text-sm outline-hidden focus:border-emerald-500 disabled:opacity-60"
                 />
               </div>
@@ -813,11 +1052,11 @@ export default function VolunteerView() {
               <select
                 value={cityFilter}
                 onChange={(event) => handleCityChange(event.target.value)}
-                aria-label="Şehir filtresi"
+                aria-label={t("City filter", "Şehir filtresi")}
                 disabled={running || deliveryDisputed}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-hidden focus:border-emerald-500 disabled:opacity-60"
               >
-                <option value="">Tüm şehirler</option>
+                <option value="">{t("All cities", "Tüm şehirler")}</option>
                 {cities.map((city) => (
                   <option key={city} value={city}>
                     {city}
@@ -829,11 +1068,11 @@ export default function VolunteerView() {
                 onChange={(event) => {
                   if (!deliveryDisputed) setDistrictFilter(event.target.value);
                 }}
-                aria-label="İlçe filtresi"
+                aria-label={t("District filter", "İlçe filtresi")}
                 disabled={running || deliveryDisputed}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-hidden focus:border-emerald-500 disabled:opacity-60"
               >
-                <option value="">Tüm ilçeler</option>
+                <option value="">{t("All districts", "Tüm ilçeler")}</option>
                 {districts.map((district) => (
                   <option key={district} value={district}>
                     {district}
@@ -851,19 +1090,25 @@ export default function VolunteerView() {
                   const picked = suppliers.find((s) => s.id === event.target.value);
                   setVknQuery(picked ? picked.vkn : "");
                 }}
-                aria-label="Kayıtlı tedarikçi"
+                aria-label={t("Registered supplier", "Kayıtlı tedarikçi")}
                 disabled={running || deliveryDisputed}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 outline-hidden focus:border-emerald-500 disabled:opacity-60"
               >
                 <option value="">
                   {listedSuppliers.length === 0
-                    ? "Bu filtreyle tedarikçi bulunamadı"
-                    : "Kayıtlı tedarikçilerden seçin…"}
+                    ? t(
+                        "No supplier found with this filter",
+                        "Bu filtreyle tedarikçi bulunamadı",
+                      )
+                    : t(
+                        "Select from registered suppliers…",
+                        "Kayıtlı tedarikçilerden seçin…",
+                      )}
                 </option>
                 {listedSuppliers.map((supplier) => (
                   <option key={supplier.id} value={supplier.id}>
                     {supplier.businessName} · {supplier.district}, {supplier.city} ·{" "}
-                    {CATEGORY_META[supplier.sector].label}
+                    {getCategoryLabel(supplier.sector, lang)}
                   </option>
                 ))}
               </select>
@@ -874,9 +1119,39 @@ export default function VolunteerView() {
                 className="flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm font-medium hover:border-emerald-500/60 disabled:opacity-60"
               >
                 <ScanLine className="h-4 w-4 text-emerald-400" />
-                QR Okut (Simülasyon)
+                {t("Scan QR (Simulation)", "QR Okut (Simülasyon)")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setScanMessage(null);
+                  setScanning((v) => !v);
+                }}
+                disabled={running || deliveryDisputed}
+                className="flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-60"
+              >
+                <Camera className="h-4 w-4" />
+                {t("Scan QR with Camera", "Kamerayla QR Tara")}
               </button>
             </div>
+
+            {scanning && (
+              <div className="rounded-lg border border-emerald-500/40 bg-zinc-950/60 p-3">
+                <SupplierQrScanner
+                  onResult={handleScanned}
+                  onClose={() => setScanning(false)}
+                />
+              </div>
+            )}
+            {scanMessage && (
+              <p
+                className={`text-xs ${
+                  scanMessage.ok ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {scanMessage.text}
+              </p>
+            )}
 
             {selectedSupplier && (
               <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm">
@@ -884,18 +1159,28 @@ export default function VolunteerView() {
                 <p className="mt-0.5 text-xs text-zinc-400">
                   VKN {selectedSupplier.vkn} · {selectedSupplier.district},{" "}
                   {selectedSupplier.city} ·{" "}
-                  {CATEGORY_META[selectedSupplier.sector].label} · Cüzdan{" "}
+                  {getCategoryLabel(selectedSupplier.sector, lang)} ·{" "}
+                  {t("Wallet", "Cüzdan")}{" "}
                   <span className="font-mono">
                     {shortAddress(selectedSupplier.walletAddress, 6)}
                   </span>
                 </p>
+                {scannedWallet === selectedSupplier.walletAddress && (
+                  <p className="mt-1.5 flex items-center gap-1 text-xs font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    {t(
+                      "QR read from camera, wallet matched",
+                      "QR kameradan okundu, cüzdan eşleşti",
+                    )}
+                  </p>
+                )}
               </div>
             )}
           </div>
         )}
       </section>
 
-      {/* 2-3. Kasa fişi + AI denetim (uyuşmazlık sürerken kilitli) */}
+      {/* 2-3. Satış fişi + AI denetim (uyuşmazlık sürerken kilitli) */}
       <div className="space-y-3">
         {deliveryDisputed && (
           <div
@@ -903,34 +1188,71 @@ export default function VolunteerView() {
             className="flex items-start gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-100"
           >
             <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>Önceki teslimat uyuşmazlığı giderilmeden yeni fiş onaylanamaz</p>
+            <p>
+              {t(
+                "A new receipt cannot be approved until the previous delivery mismatch is resolved",
+                "Önceki teslimat uyuşmazlığı giderilmeden yeni fiş onaylanamaz",
+              )}
+            </p>
           </div>
         )}
 
         <section
-          
           className={`rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 ${
             deliveryDisputed ? FROZEN_CLASS : ""
           }`}
         >
           <ImagePicker
             id="receipt-upload"
-            title="2. Kasa Fişi Yükle / Kamera ile Çek"
-            description="Fişin tamamının (işletme VKN'si dahil) net göründüğü bir fotoğraf yükleyin."
+            title={t(
+              "2. Upload Sales Receipt / Take with Camera",
+              "2. Satış Fişi Yükle / Kamera ile Çek",
+            )}
+            description={t(
+              "Upload a photo where the entire receipt (including the business VKN) is clearly visible.",
+              "Fişin tamamının (işletme VKN'si dahil) net göründüğü bir fotoğraf yükleyin.",
+            )}
             onFileChange={handleReceiptChange}
           />
 
           <div className="mt-6 border-t border-zinc-800 pt-6">
             <h2 className="flex items-center gap-2 text-lg font-semibold">
               <ShieldCheck className="h-5 w-5 text-emerald-400" />
-              3. AI Denetim & Otomatik Ödeme
+              {t(
+                "3. AI Audit & Automatic Payment",
+                "3. AI Denetim & Otomatik Ödeme",
+              )}
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
-              Gemini Vision fişi okur, fişteki VKN kayıtlı tedarikçiyle
-              karşılaştırılır, kurallar ve piyasa fiyatı kontrol edilir;
-              onaylanırsa kasadan tedarikçiye Devnet SOL otomatik gönderilir ve
-              tutar havuz lotlarından düşülür.
+              {t(
+                "Gemini Vision reads the receipt, the VKN on the receipt is compared with the registered supplier, and rules and market prices are checked; if approved, Devnet SOL is automatically sent from the shared pool to the supplier and the amount is deducted from the lots in the pool. The delivery step does not open until the payment is completed on-chain.",
+                "Gemini Vision fişi okur, fişteki VKN kayıtlı tedarikçiyle karşılaştırılır, kurallar ve piyasa fiyatı kontrol edilir; onaylanırsa ortak havuzdan tedarikçiye Devnet SOL otomatik gönderilir ve tutar havuzdaki lotlardan düşülür. Ödeme zincirde tamamlanmadan teslimat adımı açılmaz.",
+              )}
             </p>
+            {vaultSol !== null && (
+              <p className="mt-2 text-xs text-zinc-500">
+                {t("Spendable pool balance:", "Harcanabilir havuz bakiyesi:")}{" "}
+                <strong className="tabular-nums text-zinc-300">
+                  {formatSol(poolSpendableSol)} SOL
+                </strong>
+              </p>
+            )}
+
+            {poolInsufficient && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-3 rounded-xl border border-rose-500/50 bg-rose-500/10 p-4 text-sm text-rose-100"
+              >
+                <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>
+                  <strong>{t("Process stopped:", "Süreç durduruldu:")}</strong>{" "}
+                  {t(
+                    `There is no spendable balance in the pool (${formatSol(poolSpendableSol)} SOL). Donate Devnet SOL to the pool from the Donor portal or send SOL to the pool address via faucet.solana.com.`,
+                    `Havuzda harcanabilir bakiye yok (${formatSol(poolSpendableSol)} SOL). Bağışçı portalından havuza Devnet SOL bağışlayın veya faucet.solana.com üzerinden havuz adresine SOL gönderin.`,
+                  )}
+                </p>
+              </div>
+            )}
 
             <button
               type="button"
@@ -943,21 +1265,30 @@ export default function VolunteerView() {
               ) : (
                 <ShieldCheck className="h-4 w-4" />
               )}
-              {running ? "Denetleniyor…" : "AI Denetime Gönder"}
+              {running
+                ? t("Auditing…", "Denetleniyor…")
+                : t("Submit to AI Audit", "AI Denetime Gönder")}
             </button>
 
-            {!canAudit && !running && !auditResult && !deliveryDisputed && (
-              <p className="mt-2 text-xs text-zinc-500">
-                Göndermek için bir tedarikçi seçin ve kasa fişi fotoğrafı ekleyin.
-              </p>
-            )}
+            {!canAudit &&
+              !running &&
+              !auditResult &&
+              !deliveryDisputed &&
+              !poolInsufficient && (
+                <p className="mt-2 text-xs text-zinc-500">
+                  {t(
+                    "To submit, select a supplier and add a sales receipt photo.",
+                    "Göndermek için bir tedarikçi seçin ve satış fişi fotoğrafı ekleyin.",
+                  )}
+                </p>
+              )}
 
             {/* Canlı adım adım animasyon */}
             {showPipeline && (
               <ol className="mt-5 space-y-2">
                 {PIPELINE_TITLES.map((title, index) => (
                   <StepRow
-                    key={title}
+                    key={index}
                     status={getStepStatus(index)}
                     title={title}
                     detail={getStepDetail(index)}
@@ -980,32 +1311,28 @@ export default function VolunteerView() {
             {auditResult && (
               <div className="mt-6 space-y-4">
                 <div
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${
-                    approved
-                      ? "border-emerald-500/50 bg-emerald-500/10"
-                      : "border-rose-500/50 bg-rose-500/10"
-                  }`}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 ${TONE_BOX[resultTone]}`}
                 >
                   <div className="flex items-center gap-3">
-                    {approved ? (
+                    {resultTone === "ok" && (
                       <ShieldCheck className="h-8 w-8 text-emerald-400" />
-                    ) : (
+                    )}
+                    {resultTone === "warn" && (
+                      <ShieldAlert className="h-8 w-8 text-amber-400" />
+                    )}
+                    {resultTone === "bad" && (
                       <ShieldX className="h-8 w-8 text-rose-400" />
                     )}
                     <div>
                       <span
-                        className={`inline-block rounded-md px-2.5 py-0.5 text-sm font-bold tracking-wider ${
-                          approved
-                            ? "bg-emerald-500 text-zinc-950"
-                            : "bg-rose-500 text-zinc-950"
-                        }`}
+                        className={`inline-block rounded-md px-2.5 py-0.5 text-sm font-bold tracking-wider ${TONE_BADGE[resultTone]}`}
                       >
-                        {approved ? "ONAY" : "RED"}
+                        {TONE_LABEL[resultTone]}
                       </span>
                       <p className="mt-1 text-sm text-zinc-200">
                         {auditResult.merchantName} ·{" "}
                         <strong className="tabular-nums">
-                          {money(auditResult.totalTry)} TL
+                          {money(auditResult.totalTry, locale)} TL
                         </strong>
                       </p>
                       {auditResult.vknMatches !== null && (
@@ -1016,10 +1343,14 @@ export default function VolunteerView() {
                               : "text-rose-300"
                           }`}
                         >
-                          Fiş VKN: {auditResult.receiptVkn ?? "okunamadı"} ·{" "}
+                          {t("Receipt VKN:", "Fiş VKN:")}{" "}
+                          {auditResult.receiptVkn ?? t("unreadable", "okunamadı")} ·{" "}
                           {auditResult.vknMatches
-                            ? "kayıtlı tedarikçiyle eşleşti ✓"
-                            : "eşleşmedi ✗"}
+                            ? t(
+                                "matches the registered supplier ✓",
+                                "kayıtlı tedarikçiyle eşleşti ✓",
+                              )
+                            : t("does not match ✗", "eşleşmedi ✗")}
                         </p>
                       )}
                     </div>
@@ -1033,7 +1364,7 @@ export default function VolunteerView() {
                         className="flex items-center gap-2 rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-2 text-sm font-medium hover:border-zinc-500"
                       >
                         <VolumeX className="h-4 w-4" />
-                        Durdur
+                        {t("Stop", "Durdur")}
                       </button>
                     ) : (
                       <button
@@ -1047,7 +1378,9 @@ export default function VolunteerView() {
                         ) : (
                           <Volume2 className="h-4 w-4 text-emerald-400" />
                         )}
-                        {speech === "loading" ? "Ses hazırlanıyor…" : "Sesli Dinle"}
+                        {speech === "loading"
+                          ? t("Preparing audio…", "Ses hazırlanıyor…")
+                          : t("Listen", "Sesli Dinle")}
                       </button>
                     )}
                   </div>
@@ -1062,7 +1395,9 @@ export default function VolunteerView() {
                 {/* Fişten okunan kalemler */}
                 {auditResult.items.length > 0 && (
                   <div>
-                    <h3 className="text-sm font-semibold">Fişten okunan kalemler</h3>
+                    <h3 className="text-sm font-semibold">
+                      {t("Items read from the receipt", "Fişten okunan kalemler")}
+                    </h3>
                     <ul className="mt-2 space-y-2">
                       {auditResult.items.map((item, index) => (
                         <li
@@ -1083,7 +1418,7 @@ export default function VolunteerView() {
                             </div>
                           </div>
                           <span className="whitespace-nowrap text-sm tabular-nums text-zinc-300">
-                            {money(item.priceTry)} TL
+                            {money(item.priceTry, locale)} TL
                           </span>
                         </li>
                       ))}
@@ -1095,11 +1430,11 @@ export default function VolunteerView() {
                 {showTransferFlow && (
                   <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-4">
                     <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                      Blockchain Transfer Akışı
+                      {t("Blockchain Transfer Flow", "Blockchain Transfer Akışı")}
                     </p>
                     <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm sm:flex-nowrap">
                       <span className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-semibold">
-                        AidPulse Havuz
+                        {t("AidPulse Pool", "AidPulse Havuz")}
                       </span>
                       <FlowArrow delay="0s" />
                       <span className="relative rounded-lg border border-emerald-500/60 bg-emerald-500/15 px-3 py-2 font-semibold tabular-nums text-emerald-200">
@@ -1113,7 +1448,7 @@ export default function VolunteerView() {
                       </span>
                       <FlowArrow delay="0.6s" />
                       <span className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-center font-semibold">
-                        İşletme
+                        {t("Business", "İşletme")}
                         {selectedSupplier && (
                           <span className="block text-[11px] font-normal text-zinc-400">
                             {selectedSupplier.businessName}
@@ -1125,13 +1460,15 @@ export default function VolunteerView() {
                 )}
 
                 {/* Ödeme kutusu */}
-                {auditResult.paymentStatus === "paid" &&
+                {paymentCompleted &&
                   auditResult.txSignature &&
                   auditResult.explorerUrl && (
                     <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm">
                       <p className="font-semibold text-emerald-200">
-                        {formatSol(auditResult.paidAmountSol)} SOL tedarikçiye
-                        gönderildi
+                        {t(
+                          `${formatSol(auditResult.paidAmountSol)} SOL sent to the supplier`,
+                          `${formatSol(auditResult.paidAmountSol)} SOL tedarikçiye gönderildi`,
+                        )}
                       </p>
                       <a
                         href={auditResult.explorerUrl}
@@ -1141,7 +1478,7 @@ export default function VolunteerView() {
                       >
                         {shortAddress(auditResult.txSignature, 8)}
                         <ExternalLink className="h-3 w-3 shrink-0" />
-                        Solana Explorer&apos;da görüntüle
+                        {t("View on Solana Explorer", "Solana Explorer'da görüntüle")}
                       </a>
                     </div>
                   )}
@@ -1150,10 +1487,16 @@ export default function VolunteerView() {
                 {lastPayment && lastPayment.slices.length > 0 && (
                   <div className="rounded-lg border border-zinc-700 bg-zinc-950/60 p-4">
                     <h3 className="text-sm font-semibold">
-                      Yaşlandırma Algoritması Dökümü
+                      {t(
+                        "Aging Algorithm Breakdown",
+                        "Yaşlandırma Algoritması Dökümü",
+                      )}
                     </h3>
                     <p className="mt-1 text-xs text-zinc-500">
-                      Bu ödeme havuzdaki hangi bağış lotlarından çekildi?
+                      {t(
+                        "Which donation lots in the shared pool was this payment drawn from? (There is no category limit.)",
+                        "Bu ödeme ortak havuzdaki hangi bağış lotlarından çekildi? (Kategori sınırı yoktur.)",
+                      )}
                     </p>
                     <ul className="mt-3 space-y-3">
                       {lastPayment.slices.map((slice) => {
@@ -1165,10 +1508,10 @@ export default function VolunteerView() {
                           <li key={slice.lotId} className="text-sm">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span>
-                                {slice.donorLabel}
+                                {formatLotDonorLabel(slice.donorLabel, lang)}
                                 {slice.drainedCompletely && (
                                   <span className="ml-2 rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-semibold uppercase text-zinc-400">
-                                    Lot sıfırlandı
+                                    {t("Lot drained", "Lot sıfırlandı")}
                                   </span>
                                 )}
                               </span>
@@ -1184,36 +1527,71 @@ export default function VolunteerView() {
                               />
                             </div>
                             <p className="mt-1 text-xs text-zinc-500">
-                              {ALLOCATION_REASON_LABELS[slice.reason]}
+                              {getAllocationReasonLabel(slice.reason, lang)}
                             </p>
                           </li>
                         );
                       })}
                     </ul>
                     <p className="mt-3 text-xs text-zinc-500">
-                      Tedarikçi ve bağışçılar bu ödemeyi kendi portallarında anında
-                      duyuru olarak görür.
+                      {t(
+                        "The supplier and donors see this payment instantly as an announcement in their own portals.",
+                        "Tedarikçi ve bağışçılar bu ödemeyi kendi portallarında anında duyuru olarak görür.",
+                      )}
                     </p>
                   </div>
                 )}
 
-                {auditResult.decision === "APPROVED" &&
-                  auditResult.paymentStatus !== "paid" && (
-                    <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-100">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <p>
-                        Fiş onaylandı ancak ödeme yapılamadı.{" "}
-                        {auditResult.paymentError ?? ""}
-                      </p>
-                    </div>
-                  )}
+                {/* Ödeme tamamlanamadı: süreç burada durur */}
+                {paymentStalled && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-rose-500/60 bg-rose-500/10 p-4 text-sm text-rose-100"
+                  >
+                    <p className="flex items-center gap-2 font-semibold">
+                      <Lock className="h-4 w-4 shrink-0" />
+                      {t(
+                        "Process stopped: payment to the supplier was not completed",
+                        "Süreç durdu: tedarikçiye ödeme tamamlanmadı",
+                      )}
+                    </p>
+                    <p className="mt-2">
+                      {poolShort
+                        ? t(
+                            "The pool balance is not enough to cover this receipt. ",
+                            "Havuz bakiyesi bu fişi karşılamaya yetmiyor. ",
+                          )
+                        : ""}
+                      {auditResult.paymentError ??
+                        t(
+                          "The payment to the supplier could not be made.",
+                          "Tedarikçiye ödeme yapılamadı.",
+                        )}
+                    </p>
+                    <p className="mt-2 text-xs text-rose-200/80">
+                      {t(
+                        "The delivery step does not open until the payment is confirmed on-chain.",
+                        "Ödeme zincirde onaylanmadan teslimat adımı açılmaz.",
+                      )}{" "}
+                      {poolShort
+                        ? t(
+                            "Donate to the pool and resubmit the receipt.",
+                            "Havuza bağış yapıp fişi yeniden gönderin.",
+                          )
+                        : t(
+                            "Fix the issue and resubmit the receipt.",
+                            "Sorunu giderip fişi yeniden gönderin.",
+                          )}
+                    </p>
+                  </div>
+                )}
 
                 {auditResult.decision === "REJECTED" && (
                   <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-100">
                     <p className="font-semibold">
-                      0 SOL transfer edildi
+                      {t("0 SOL transferred", "0 SOL transfer edildi")}
                       {auditResult.blockedAmountTry > 0
-                        ? ` · Engellenen tutar: ${money(auditResult.blockedAmountTry)} TL`
+                        ? ` · ${t("Blocked amount:", "Engellenen tutar:")} ${money(auditResult.blockedAmountTry, locale)} TL`
                         : ""}
                     </p>
                     <ul className="mt-2 list-disc space-y-1 pl-5 text-rose-200/90">
@@ -1225,11 +1603,14 @@ export default function VolunteerView() {
                 )}
 
                 <p className="text-xs text-zinc-600">
-                  Fiş özeti (SHA-256): {auditResult.receiptHash.slice(0, 16)}… ·
-                  Kayıt:{" "}
+                  {t("Receipt digest (SHA-256):", "Fiş özeti (SHA-256):")}{" "}
+                  {auditResult.receiptHash.slice(0, 16)}… · {t("Record:", "Kayıt:")}{" "}
                   {auditResult.dbSaved
-                    ? "Supabase'e yazıldı"
-                    : "Supabase'e yazılmadı (yapılandırma/tablo yok)"}
+                    ? t("Written to Supabase", "Supabase'e yazıldı")
+                    : t(
+                        "Not written to Supabase (no configuration/table)",
+                        "Supabase'e yazılmadı (yapılandırma/tablo yok)",
+                      )}
                 </p>
               </div>
             )}
@@ -1237,46 +1618,47 @@ export default function VolunteerView() {
         </section>
       </div>
 
-      {/* 4. Kilitli Teslimat Kanıtı */}
-      <div className="space-y-3">
-        {!approved && (
-          <div
-            role="status"
-            className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-100"
-          >
-            <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-            <p>
-              <strong>Kilitli:</strong> Teslimat kanıtı yüklemek için önce 3.
-              adımda fişin AI denetiminden <strong>ONAY</strong> alması gerekir.
-            </p>
-          </div>
-        )}
-
+      {/* 4. Teslimat Kanıtı: YALNIZCA ödeme tamamlandıysa açılır */}
+      {!paymentCompleted ? (
         <section
-          
-          className={`rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6 ${
-            approved ? "" : FROZEN_CLASS
-          }`}
+          aria-label={t(
+            "Delivery proof (locked)",
+            "Teslimat kanıtı (kilitli)",
+          )}
+          className="rounded-2xl border border-dashed border-zinc-700 bg-zinc-900/30 p-6"
         >
+          <h2 className="flex items-center gap-2 text-lg font-semibold text-zinc-300">
+            <Lock className="h-5 w-5 text-amber-400" />
+            {t("4. Delivery Proof", "4. Teslimat Kanıtı")}
+            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+              {t("Locked", "Kilitli")}
+            </span>
+          </h2>
+          <p className="mt-2 text-sm text-zinc-400">{deliveryLockMessage}</p>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-6">
           <h2 className="flex items-center gap-2 text-lg font-semibold">
             <PackageCheck className="h-5 w-5 text-emerald-400" />
-            4. Teslimat Kanıtı
+            {t("4. Delivery Proof", "4. Teslimat Kanıtı")}
           </h2>
           <p className="mt-1 text-sm text-zinc-400">
-            Onaylanan fişteki ürünlerin teslim edildiğini fotoğrafla kanıtlayın.
+            {t(
+              "Prove with photos that the items on the paid receipt have been delivered.",
+              "Ödemesi tamamlanan fişteki ürünlerin teslim edildiğini fotoğrafla kanıtlayın.",
+            )}
           </p>
 
           {/* Sekmeler */}
           <div
             role="tablist"
-            aria-label="Teslimat yöntemi"
+            aria-label={t("Delivery method", "Teslimat yöntemi")}
             className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2"
           >
             <button
               type="button"
               role="tab"
               aria-selected={deliveryTab === "field"}
-              disabled={!approved}
               onClick={() => handleTabChange("field")}
               className={`flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold transition-colors ${
                 deliveryTab === "field"
@@ -1285,13 +1667,12 @@ export default function VolunteerView() {
               }`}
             >
               <MapPin className="h-4 w-4" />
-              Sahada Bizzat Teslim
+              {t("In-Person Delivery in the Field", "Sahada Bizzat Teslim")}
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={deliveryTab === "cargo"}
-              disabled={!approved}
               onClick={() => handleTabChange("cargo")}
               className={`flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold transition-colors ${
                 deliveryTab === "cargo"
@@ -1300,7 +1681,10 @@ export default function VolunteerView() {
               }`}
             >
               <Truck className="h-4 w-4" />
-              Kargo ile Afet Hub&apos;ına Gönderim
+              {t(
+                "Shipping to the Disaster Hub by Cargo",
+                "Kargo ile Afet Hub'ına Gönderim",
+              )}
             </button>
           </div>
 
@@ -1310,7 +1694,7 @@ export default function VolunteerView() {
                 <button
                   type="button"
                   onClick={handleGpsVerify}
-                  disabled={!approved || gpsLoading}
+                  disabled={gpsLoading}
                   className="flex items-center justify-center gap-2 rounded-lg border border-zinc-600 bg-zinc-950 px-4 py-2.5 text-sm font-medium hover:border-emerald-500/60 disabled:opacity-60"
                 >
                   {gpsLoading ? (
@@ -1318,7 +1702,9 @@ export default function VolunteerView() {
                   ) : (
                     <MapPin className="h-4 w-4 text-emerald-400" />
                   )}
-                  {gpsLoading ? "Konum alınıyor…" : "GPS Doğrula"}
+                  {gpsLoading
+                    ? t("Getting location…", "Konum alınıyor…")
+                    : t("Verify GPS", "GPS Doğrula")}
                 </button>
                 {gpsLabel && (
                   <p className="mt-2 text-sm text-emerald-300">
@@ -1326,8 +1712,11 @@ export default function VolunteerView() {
                     {gpsLabel}
                     <span className="ml-2 text-xs text-zinc-500">
                       {gpsSource === "device"
-                        ? "(cihaz konumu)"
-                        : "(konum izni yok: demo Hub konumu)"}
+                        ? t("(device location)", "(cihaz konumu)")
+                        : t(
+                            "(no location permission: demo Hub location)",
+                            "(konum izni yok: demo Hub konumu)",
+                          )}
                     </span>
                   </p>
                 )}
@@ -1336,15 +1725,17 @@ export default function VolunteerView() {
               <PhotoPicker
                 inputId="delivery-photos-field"
                 photos={fieldPhotos}
-                disabled={!approved || deliveryRunning}
+                disabled={deliveryRunning}
                 onAdd={(files) => addPhotos("field", files)}
                 onRemove={(id) => removePhoto("field", id)}
               />
 
               <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
-                💡 Tüm kolileri açmanıza gerek yok. Kapalı kolilerin veya
-                paletlerin genel görünümü, şeffaf ambalajlı ürünler (su vb.) ya
-                da 1 örnek açık koli yeterlidir.
+                💡{" "}
+                {t(
+                  "You don't need to open all the boxes. A general view of sealed boxes or pallets, products in transparent packaging (such as water), or 1 sample open box is enough.",
+                  "Tüm kolileri açmanıza gerek yok. Kapalı kolilerin veya paletlerin genel görünümü, şeffaf ambalajlı ürünler (su vb.) ya da 1 örnek açık koli yeterlidir.",
+                )}
               </p>
             </div>
           ) : (
@@ -1354,19 +1745,19 @@ export default function VolunteerView() {
                   htmlFor="tracking-number"
                   className="mb-1 block text-xs font-medium text-zinc-400"
                 >
-                  Kargo Takip No
+                  {t("Cargo Tracking No", "Kargo Takip No")}
                 </label>
                 <input
                   id="tracking-number"
                   type="text"
                   autoComplete="off"
                   value={trackingNumber}
-                  disabled={!approved || deliveryRunning}
+                  disabled={deliveryRunning}
                   onChange={(event) => {
                     setTrackingNumber(event.target.value);
                     resetDeliveryOutcome();
                   }}
-                  placeholder="Örn. YK1234567890"
+                  placeholder={t("e.g. YK1234567890", "Örn. YK1234567890")}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 font-mono text-sm outline-hidden focus:border-emerald-500 disabled:opacity-60"
                 />
               </div>
@@ -1374,14 +1765,17 @@ export default function VolunteerView() {
               <PhotoPicker
                 inputId="delivery-photos-cargo"
                 photos={cargoPhotos}
-                disabled={!approved || deliveryRunning}
+                disabled={deliveryRunning}
                 onAdd={(files) => addPhotos("cargo", files)}
                 onRemove={(id) => removePhoto("cargo", id)}
               />
 
               <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
-                💡 Kargoya verilen kolilerin ve kargo fişinin/etiketinin
-                fotoğrafını ekleyin. Kapalı kolileri açmanız gerekmez.
+                💡{" "}
+                {t(
+                  "Add photos of the boxes handed to the cargo company and of the cargo receipt/label. You don't need to open sealed boxes.",
+                  "Kargoya verilen kolilerin ve kargo fişinin/etiketinin fotoğrafını ekleyin. Kapalı kolileri açmanız gerekmez.",
+                )}
               </p>
             </div>
           )}
@@ -1397,12 +1791,17 @@ export default function VolunteerView() {
             ) : (
               <PackageCheck className="h-4 w-4" />
             )}
-            {deliveryRunning ? "Teslimat doğrulanıyor…" : "Teslimatı AI ile Doğrula"}
+            {deliveryRunning
+              ? t("Verifying delivery…", "Teslimat doğrulanıyor…")
+              : t("Verify Delivery with AI", "Teslimatı AI ile Doğrula")}
           </button>
 
-          {approved && deliveryTab === "cargo" && trackingNumber.trim() === "" && (
+          {deliveryTab === "cargo" && trackingNumber.trim() === "" && (
             <p className="mt-2 text-xs text-zinc-500">
-              Doğrulamak için kargo takip numarasını girin.
+              {t(
+                "Enter the cargo tracking number to verify.",
+                "Doğrulamak için kargo takip numarasını girin.",
+              )}
             </p>
           )}
 
@@ -1436,7 +1835,9 @@ export default function VolunteerView() {
                   {!deliveryResult.verified && (
                     <AlertTriangle className="h-4 w-4" />
                   )}
-                  {deliveryResult.verified ? "TESLİMAT DOĞRULANDI" : "UYUŞMAZLIK"}
+                  {deliveryResult.verified
+                    ? t("DELIVERY VERIFIED", "TESLİMAT DOĞRULANDI")
+                    : t("MISMATCH", "UYUŞMAZLIK")}
                 </span>
 
                 {speech === "playing" ? (
@@ -1446,7 +1847,7 @@ export default function VolunteerView() {
                     className="flex items-center gap-2 rounded-lg border border-zinc-600 bg-zinc-900 px-3 py-1.5 text-sm font-medium hover:border-zinc-500"
                   >
                     <VolumeX className="h-4 w-4" />
-                    Durdur
+                    {t("Stop", "Durdur")}
                   </button>
                 ) : (
                   <button
@@ -1460,14 +1861,18 @@ export default function VolunteerView() {
                     ) : (
                       <Volume2 className="h-4 w-4 text-emerald-400" />
                     )}
-                    Sesli Dinle
+                    {t("Listen", "Sesli Dinle")}
                   </button>
                 )}
               </div>
 
               {!deliveryResult.verified && (
                 <p className="mt-3 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-sm font-semibold text-rose-100">
-                  ⚠ Teslimat görseli onaylanan fiş ile uyuşmuyor.
+                  ⚠{" "}
+                  {t(
+                    "The delivery image does not match the approved receipt.",
+                    "Teslimat görseli onaylanan fiş ile uyuşmuyor.",
+                  )}
                   {deliveryResult.mismatchReason
                     ? ` ${deliveryResult.mismatchReason}`
                     : ""}
@@ -1492,10 +1897,13 @@ export default function VolunteerView() {
               )}
 
               <p className="mt-3 text-xs text-zinc-500">
-                Kayıt:{" "}
+                {t("Record:", "Kayıt:")}{" "}
                 {deliveryResult.dbSaved
-                  ? "Supabase'e yazıldı"
-                  : "Supabase'e yazılmadı (yapılandırma/tablo yok)"}
+                  ? t("Written to Supabase", "Supabase'e yazıldı")
+                  : t(
+                      "Not written to Supabase (no configuration/table)",
+                      "Supabase'e yazılmadı (yapılandırma/tablo yok)",
+                    )}
               </p>
             </div>
           )}
@@ -1508,49 +1916,72 @@ export default function VolunteerView() {
             >
               <p className="flex items-center gap-2 font-semibold text-rose-200">
                 <ShieldAlert className="h-5 w-5 shrink-0 text-rose-400" />
-                STK Yaptırımı &amp; Hesap Dondurma Aktif
+                {t(
+                  "NGO Sanction & Account Freeze Active",
+                  "STK Yaptırımı & Hesap Dondurma Aktif",
+                )}
               </p>
               <ul className="mt-3 space-y-2 text-sm text-zinc-200">
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
                   <span>
-                    Teslimat uyuşmazlığı kaydı,{" "}
+                    {t(
+                      "The delivery mismatch record was automatically forwarded to the coordinator of",
+                      "Teslimat uyuşmazlığı kaydı,",
+                    )}{" "}
                     <strong className="text-rose-200">
-                      {session?.stkName ?? "akredite STK"}
+                      {session?.stkName ??
+                        t("the accredited NGO", "akredite STK")}
                     </strong>
                     {session?.stkCode && (
                       <span className="ml-1 font-mono text-xs text-rose-300">
                         ({session.stkCode})
                       </span>
-                    )}{" "}
-                    koordinatörüne otomatik olarak iletildi.
+                    )}
+                    {lang === "en" ? "." : " koordinatörüne otomatik olarak iletildi."}
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
                   <span>
-                    Yeni fiş onaylama yetkiniz geçici olarak askıya alındı.
+                    {t(
+                      "Your authority to approve new receipts has been temporarily suspended.",
+                      "Yeni fiş onaylama yetkiniz geçici olarak askıya alındı.",
+                    )}
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
                   <span className="text-zinc-300">
-                    Askıyı kaldırmak için onaylanan fişle uyuşan teslimat
-                    fotoğrafını yükleyip{" "}
-                    <strong>&quot;Teslimatı AI ile Doğrula&quot;</strong> deyin;
-                    doğrulama başarılı olunca 2-3. adımlar otomatik açılır.
+                    {lang === "en" ? (
+                      <>
+                        To lift the suspension, upload a delivery photo that
+                        matches the approved receipt and click{" "}
+                        <strong>&quot;Verify Delivery with AI&quot;</strong>; once
+                        verification succeeds, steps 2-3 reopen automatically.
+                      </>
+                    ) : (
+                      <>
+                        Askıyı kaldırmak için onaylanan fişle uyuşan teslimat
+                        fotoğrafını yükleyip{" "}
+                        <strong>&quot;Teslimatı AI ile Doğrula&quot;</strong>{" "}
+                        deyin; doğrulama başarılı olunca 2-3. adımlar otomatik
+                        açılır.
+                      </>
+                    )}
                   </span>
                 </li>
               </ul>
               {disputeAt && (
                 <p className="mt-3 text-[11px] text-zinc-500">
-                  Uyuşmazlık zamanı: {new Date(disputeAt).toLocaleString("tr-TR")}
+                  {t("Mismatch time:", "Uyuşmazlık zamanı:")}{" "}
+                  {new Date(disputeAt).toLocaleString(locale)}
                 </p>
               )}
             </div>
           )}
         </section>
-      </div>
+      )}
     </div>
   );
 }

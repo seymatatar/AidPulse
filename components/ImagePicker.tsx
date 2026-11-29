@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { Camera, X } from "lucide-react";
+import { useLanguage } from "@/components/LanguageProvider";
 
 interface ImagePickerProps {
   id: string;
@@ -18,6 +19,7 @@ export default function ImagePicker({
   description,
   onFileChange,
 }: ImagePickerProps) {
+  const { t } = useLanguage();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [fileInfo, setFileInfo] = useState("");
   const urlRef = useRef<string | null>(null);
@@ -81,13 +83,13 @@ export default function ImagePicker({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={previewUrl}
-            alt={`${title} önizlemesi`}
+            alt={t(`${title} preview`, `${title} önizlemesi`)}
             className="max-h-64 w-full object-contain"
           />
           <button
             type="button"
             onClick={handleClear}
-            aria-label="Fotoğrafı kaldır"
+            aria-label={t("Remove photo", "Fotoğrafı kaldır")}
             className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900/90 text-zinc-200 ring-1 ring-zinc-700 hover:bg-zinc-800"
           >
             <X className="h-4 w-4" />
@@ -103,10 +105,16 @@ export default function ImagePicker({
         >
           <Camera className="h-6 w-6 text-emerald-400" />
           <span className="text-sm font-medium">
-            Fotoğraf çek veya dosya seç
+            {t(
+              "Take photo or choose file",
+              "Fotoğraf çek veya dosya seç",
+            )}
           </span>
           <span className="text-xs text-zinc-500">
-            Mobilde kamera açılır, masaüstünde dosya seçici
+            {t(
+              "Opens camera on mobile, file picker on desktop",
+              "Mobilde kamera açılır, masaüstünde dosya seçici",
+            )}
           </span>
         </label>
       )}
