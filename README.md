@@ -1,10 +1,6 @@
 # AidPulse
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-aidpulse--ai.vercel.app-10B981?style=for-the-badge&logo=vercel&logoColor=white&labelColor=111827)](https://aidpulse-ai.vercel.app/)
-[![Solana Devnet](https://img.shields.io/badge/Solana-Devnet-9945FF?style=for-the-badge&logo=solana&logoColor=14F195&labelColor=111827)](https://solana.com/)
-[![Dev3pack](https://img.shields.io/badge/Dev3pack-Bursa%20Demo%20Day-F59E0B?style=for-the-badge&labelColor=111827)](#)
-
-**AidPulse** is an end-to-end transparent, AI-verified disaster relief donation and supply distribution platform built on **Solana** for the **Dev3pack Global Hackathon** (selected for Bursa Demo Day).
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-aidpulse--ai.vercel.app-9945FF?style=for-the-badge&logo=solana&logoColor=14F195&labelColor=18181B)](https://aidpulse-ai.vercel.app/)
 
 ---
 
