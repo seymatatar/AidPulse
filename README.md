@@ -1,4 +1,4 @@
-# AidPulse
+# AidPulse - https://aidpulse-ai.vercel.app/
 
 **AidPulse** is an end-to-end transparent, AI-verified disaster relief donation and supply distribution platform built on **Solana** for the **Dev3pack Global Hackathon** (selected for Bursa Demo Day).
 
