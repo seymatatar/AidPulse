@@ -1,36 +1,77 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# AidPulse
 
-## Getting Started
+**AidPulse** is an end-to-end transparent, AI-verified disaster relief donation and supply distribution platform built on **Solana** for the **Dev3pack Global Hackathon** (selected for Bursa Demo Day).
 
-First, run the development server:
+---
 
-```bash
+## Problem & Solution
+
+During disaster relief operations, donors often face uncertainty about whether funds reach actual beneficiaries, while field distribution suffers from delays and potential fraud risks. **AidPulse** addresses these challenges by combining blockchain transparency, authorized field verification, and real-time AI auditing:
+
+* **Shared Solana Pool & Fair Allocation:** Donors contribute `SOL` into a transparent shared pool while tracking live category needs (shelter, clothing, food, etc.). A background **aging algorithm** prioritizes pending requests so funds are distributed fairly without getting locked in the system.
+* **Authorized Procurement & AI Price Auditing:** Field purchases are strictly restricted to verified institutional volunteers (e.g., AFAD personnel) shopping from tax-ID (`VKN`) verified suppliers via **QR & camera** payment flows. **Firecrawl** scrapes live market prices in the background, and **Gemini AI** cross-checks receipts against market rates to prevent overpricing or abuse.
+* **GPS & Visual Delivery Verification:** Delivery to verified distribution hubs is confirmed by cross-checking the volunteer's live **GPS coordinates** with **AI vision verification** of the physical goods against the receipt items. Any detected anomaly immediately blocks the volunteer's account and escalates the case to their affiliated institution.
+* **Voice Status Feedback:** Users receive clear audio confirmation via **ElevenLabs** once end-to-end verification steps are completed.
+
+---
+
+## Tech Stack
+
+* **Frontend:** Next.js (App Router), TypeScript, Tailwind CSS
+* **Blockchain:** Solana (`@solana/web3.js`, Devnet)
+* **Database & Auth:** Supabase (PostgreSQL)
+* **AI & Scraping:** Google Gemini API, Firecrawl API
+* **Voice Feedback:** ElevenLabs API
+
+---
+
+## Project Structure
+
+```text
+aidpulse-ai/
+├── app/                  # Next.js App Router pages and API routes
+├── components/           # UI views, QR scanner, Solana & globe components
+├── lib/                  # Allocation algorithm, Solana payment, and helper utilities
+├── public/               # Static assets
+├── types/                # TypeScript type definitions
+├── supabase-schema.sql   # Database schema for Supabase setup
+└── .env.example          # Environment variables template
+Getting Started
+1. Clone the Repository
+Bash
+git clone [https://github.com/seymatatar/aidpulse-ai.git](https://github.com/seymatatar/aidpulse-ai.git)
+cd aidpulse-ai
+2. Install Dependencies
+Bash
+npm install
+3. Configure Environment Variables
+Copy the example environment file and fill in your own API keys:
+
+Bash
+cp .env.example .env.local
+Required variables in .env.local:
+
+NEXT_PUBLIC_SOLANA_RPC_URL – Solana RPC endpoint (defaults to Devnet)
+
+NEXT_PUBLIC_VAULT_PUBLIC_KEY & VAULT_PRIVATE_KEY – Pool vault wallet credentials
+
+GEMINI_API_KEY – Google Gemini API key for receipt and visual verification
+
+NEXT_PUBLIC_SUPABASE_URL, SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY – Supabase project credentials
+
+FIRECRAWL_API_KEY – Firecrawl API key for live market price checks
+
+ELEVENLABS_API_KEY – ElevenLabs API key for voice notifications
+
+4. Database Setup
+Run the SQL queries inside supabase-schema.sql in your Supabase SQL Editor to initialize the required tables.
+
+5. Run the Development Server
+Bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+Open http://localhost:3000 in your browser to view the application.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Team
+Şeyma Tatar
+Betül Küçükcığa
+Ayşegül Kılıçoğlu
