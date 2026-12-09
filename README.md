@@ -36,42 +36,50 @@ aidpulse-ai/
 ├── types/                # TypeScript type definitions
 ├── supabase-schema.sql   # Database schema for Supabase setup
 └── .env.example          # Environment variables template
-Getting Started
-1. Clone the Repository
-Bash
-git clone [https://github.com/seymatatar/aidpulse-ai.git](https://github.com/seymatatar/aidpulse-ai.git)
+```
+
+---
+
+## Getting Started
+
+### 1. Clone the Repository
+```bash
+git clone https://github.com/seymatatar/aidpulse-ai.git
 cd aidpulse-ai
-2. Install Dependencies
-Bash
+```
+
+### 2. Install Dependencies
+```bash
 npm install
-3. Configure Environment Variables
+```
+
+### 3. Configure Environment Variables
 Copy the example environment file and fill in your own API keys:
-
-Bash
+```bash
 cp .env.example .env.local
-Required variables in .env.local:
+```
 
-NEXT_PUBLIC_SOLANA_RPC_URL – Solana RPC endpoint (defaults to Devnet)
+Required variables in `.env.local`:
+* `NEXT_PUBLIC_SOLANA_RPC_URL` – Solana RPC endpoint (defaults to Devnet)
+* `NEXT_PUBLIC_VAULT_PUBLIC_KEY` & `VAULT_PRIVATE_KEY` – Pool vault wallet credentials
+* `GEMINI_API_KEY` – Google Gemini API key for receipt and visual verification
+* `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` – Supabase project credentials
+* `FIRECRAWL_API_KEY` – Firecrawl API key for live market price checks
+* `ELEVENLABS_API_KEY` – ElevenLabs API key for voice notifications
 
-NEXT_PUBLIC_VAULT_PUBLIC_KEY & VAULT_PRIVATE_KEY – Pool vault wallet credentials
+### 4. Database Setup
+Run the SQL queries inside `supabase-schema.sql` in your Supabase SQL Editor to initialize the required tables.
 
-GEMINI_API_KEY – Google Gemini API key for receipt and visual verification
-
-NEXT_PUBLIC_SUPABASE_URL, SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY – Supabase project credentials
-
-FIRECRAWL_API_KEY – Firecrawl API key for live market price checks
-
-ELEVENLABS_API_KEY – ElevenLabs API key for voice notifications
-
-4. Database Setup
-Run the SQL queries inside supabase-schema.sql in your Supabase SQL Editor to initialize the required tables.
-
-5. Run the Development Server
-Bash
+### 5. Run the Development Server
+```bash
 npm run dev
-Open http://localhost:3000 in your browser to view the application.
+```
+Open `http://localhost:3000` in your browser to view the application.
 
-Team
-Şeyma Tatar
-Betül Küçükcığa
-Ayşegül Kılıçoğlu
+---
+
+## Team
+
+* **Şeyma Tatar**
+* **Betül Küçükcığa**
+* **Ayşegül Kılıçoğlu**
