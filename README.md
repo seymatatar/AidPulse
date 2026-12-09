@@ -1,6 +1,6 @@
 # AidPulse
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-aidpulse--ai.vercel.app-9945FF?style=for-the-badge&logo=solana&logoColor=14F195&labelColor=18181B)](https://aidpulse-ai.vercel.app/)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-aidpulse--ai.vercel.app-9945FF?style=plastic&logo=solana&logoColor=14F195&labelColor=18181B)](https://aidpulse-ai.vercel.app/)
 
 ---
 
